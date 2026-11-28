@@ -822,8 +822,9 @@ def test_clearing_managed_key_promotes_the_saved_local_pair(
         await config.writeConfig({REFLEXIO_API_KEY:''});
         process.env.BACKEND_PORT = "18071";
         const values = await sources.dataSources();
+        const activeUrl = (await config.readConfig()).REFLEXIO_URL;
         const selected = await sources.selectedConnection(new Request('http://localhost/'));
-        console.log(JSON.stringify({values,selected}));
+        console.log(JSON.stringify({values,selected,activeUrl}));
       })();
     """,
     )
@@ -837,6 +838,27 @@ def test_clearing_managed_key_promotes_the_saved_local_pair(
         "apiKey": "local-key",
     }
     assert "managed-key" not in settings.read_text()
+
+    if saved_port == "8071":
+        # Removing query/fragment preserves a fixed endpoint and the shell's
+        # ability to start the bundled service when that literal port matches.
+        assert result["activeUrl"] == "http://localhost:8071//"
+        classification = subprocess.run(
+            [
+                "bash",
+                "-c",
+                'source "$1"; ! claude_smart_reflexio_url_is_custom_local',
+                "test",
+                str(ROOT / "plugin/scripts/_lib.sh"),
+            ],
+            env={
+                **os.environ,
+                "BACKEND_PORT": "8071",
+                "REFLEXIO_URL": result["activeUrl"],
+            },
+            check=False,
+        )
+        assert classification.returncode == 0
 
 
 def test_explicit_managed_key_clear_preserves_a_distinct_legacy_pair(
