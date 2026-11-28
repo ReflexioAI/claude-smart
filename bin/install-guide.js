@@ -338,7 +338,7 @@ async function configure(
     // Preserve explicitly configured custom local Reflexio endpoints and cloud providers.
     const savedLocalUrl = saved.backend === "local" ? saved.url : saved.localUrl;
     config.url = options.url || savedLocalUrl || "";
-    if (config.url) config.url = validateLocalUrl(config.url);
+    if (config.url) config.url = validateLocalUrl(config.url, saved.defaultLocalUrl);
     config.apiKey = keyForOrigin(
       { url: savedLocalUrl, apiKey: saved.backend === "local" ? saved.apiKey : saved.localApiKey },
       config.url,

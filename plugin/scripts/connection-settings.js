@@ -42,7 +42,7 @@ function origin(value, defaultLocalUrl) {
   }
 }
 
-function validateLocalUrl(value, allowHistoricalComponents = false) {
+function parseLocalUrl(value, allowHistoricalComponents) {
   let parsed;
   try {
     parsed = new URL(value);
@@ -80,8 +80,8 @@ function sameOrigin(left, right, defaultLocalUrl) {
   return leftOrigin !== null && leftOrigin === origin(right, defaultLocalUrl);
 }
 
-function savedLocalUrl(value, defaultLocalUrl) {
-  const validated = validateLocalUrl(value, true);
+function validateLocalUrl(value, defaultLocalUrl, allowHistoricalComponents = false) {
+  const validated = parseLocalUrl(value, allowHistoricalComponents);
   if (!sameOrigin(value, validated, defaultLocalUrl)) {
     throw new Error(
       "Converting the saved local endpoint would change its destination. Use an explicit loopback URL for the intended port before migrating the saved connection.",
@@ -113,15 +113,11 @@ function snapshotConnections(env, active) {
   };
 }
 
-function migrationConnections(values, active, defaultLocalUrl) {
+function migrationConnections(values, active) {
   const connections = snapshotConnections(values, active);
   if (values.has(ALTERNATE_URL) || values.has(ALTERNATE_KEY)) return connections;
   const otherSource = connections.defaultSource === "local" ? "managed" : "local";
-  const legacy = pair(values, LEGACY[otherSource]);
-  if (otherSource === "local" && !legacy.url) {
-    legacy.url = defaultLocalUrl;
-  }
-  connections[otherSource] = legacy;
+  connections[otherSource] = pair(values, LEGACY[otherSource]);
   return connections;
 }
 
@@ -139,7 +135,7 @@ function rotateConnections(
 ) {
   const previousRole = role(active.url);
   const hasAlternate = values.has(ALTERNATE_URL) || values.has(ALTERNATE_KEY);
-  const connections = migrationConnections(values, active, defaultLocalUrl);
+  const connections = migrationConnections(values, active);
   if (!hasAlternate) {
     const conflict = conflictingLegacyConnection(values, active, defaultLocalUrl);
     const keptLegacy = conflict && role(nextUrl) === previousRole &&
@@ -163,11 +159,11 @@ function rotateConnections(
     : { url: active.url, apiKey: discardActiveKey ? "" : active.apiKey };
   const alternateUrl = !hasAlternate && previousRole === "managed" &&
     role(nextUrl) === previousRole && alternate.url
-    ? savedLocalUrl(alternate.url, defaultLocalUrl)
+    ? validateLocalUrl(alternate.url, defaultLocalUrl, true)
     : alternate.url;
   return {
-    [ALTERNATE_URL]: alternateUrl,
-    [ALTERNATE_KEY]: alternate.url ? alternate.apiKey : "",
+    [ALTERNATE_URL]: alternateUrl || null,
+    [ALTERNATE_KEY]: alternateUrl ? alternate.apiKey : null,
     ...Object.fromEntries(legacyConnectionKeys.map(key => [key, null])),
   };
 }
@@ -181,7 +177,6 @@ module.exports = {
   resolveBackendUrl,
   rotateConnections,
   sameOrigin,
-  savedLocalUrl,
   snapshotConnections,
   validateLocalUrl,
 };

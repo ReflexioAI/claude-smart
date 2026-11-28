@@ -5,7 +5,6 @@ export const connectionKeys: string[];
 export function isRemoteReflexioUrl(url: string): boolean;
 export function resolveBackendUrl(url: string, defaultLocalUrl: string): string;
 export function sameOrigin(left: string, right: string, defaultLocalUrl: string): boolean;
-export function savedLocalUrl(value: string, defaultLocalUrl: string): string;
 export function keyForOrigin(
   connection: Connection, requestedUrl: string, defaultLocalUrl: string,
 ): string;
@@ -27,6 +26,7 @@ export function snapshotConnections(
 export function migrationConnections(
   values: ReadonlyMap<string, string>,
   active: Connection,
-  defaultLocalUrl: string,
 ): Connections;
-export function validateLocalUrl(value: string): string;
+export function validateLocalUrl(
+  value: string, defaultLocalUrl: string, allowHistoricalComponents?: boolean,
+): string;

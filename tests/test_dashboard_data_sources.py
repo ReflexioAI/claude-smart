@@ -816,6 +816,67 @@ def test_clearing_managed_key_promotes_the_saved_local_pair(
     assert "managed-key" not in settings.read_text()
 
 
+@pytest.mark.parametrize("already_managed", [False, True])
+def test_unsaved_local_fallback_keeps_following_the_bundled_port(
+    compiled_dashboard, tmp_path, already_managed
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    settings = state / ".env"
+    managed = {
+        "REFLEXIO_URL": "https://managed.example/",
+        "REFLEXIO_API_KEY": "cloud-key",
+    }
+    if already_managed:
+        settings.write_text(
+            'REFLEXIO_URL="https://managed.example/"\nREFLEXIO_API_KEY="cloud-key"\n'
+        )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        f"""
+      const config = require('./config-file');
+      const sources = require('./data-source');
+      (async () => {{
+        process.env.BACKEND_PORT = "18071";
+        await config.writeConfig({json.dumps({} if already_managed else managed)});
+        process.env.BACKEND_PORT = "18072";
+        console.log(JSON.stringify((await sources.dataSources()).local));
+      }})();
+    """,
+    )
+    assert result == {"url": "http://localhost:18072/", "apiKey": ""}
+    assert "CLAUDE_SMART_ALTERNATE_URL=" not in settings.read_text()
+
+
+def test_setup_does_not_switch_to_a_different_local_destination(
+    compiled_dashboard, tmp_path
+):
+    guide = json.dumps(str(ROOT / "bin/install-guide.js"))
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        f"""
+      const guide = require({guide});
+      guide.configure(
+        {{hosts:['claude-code'],backend:'local'}},
+        [{{host:'claude-code',available:true}}],
+        {{
+          backend:'managed', localUrl:'http://127.1:8071/', localApiKey:'local-key',
+          defaultLocalUrl:'http://localhost:18071/', useLocalCli:'0',
+        }},
+        undefined, false,
+      ).then(
+        () => console.log(JSON.stringify({{accepted:true}})),
+        error => console.log(JSON.stringify({{accepted:false,message:error.message}})),
+      );
+    """,
+    )
+    assert not result["accepted"]
+    assert "change its destination" in result["message"]
+    assert "local-key" not in result["message"]
+
+
 @pytest.mark.parametrize(
     ("url", "key"),
     [

@@ -18,8 +18,8 @@ import {
   resolveBackendUrl,
   sameOrigin,
   rotateConnections,
-  savedLocalUrl,
   snapshotConnections,
+  validateLocalUrl,
 } from "../../scripts/connection-settings.js";
 
 export { isRemoteReflexioUrl };
@@ -192,16 +192,16 @@ export async function writeConfig(
   await fs.mkdir(path.dirname(file), { recursive: true });
 
   const defaultLocalUrl = defaultReflexioUrl();
-  const currentUrl = current.get("REFLEXIO_URL") || defaultLocalUrl;
-  const requestedUrl = String(safeUpdate.REFLEXIO_URL || currentUrl);
+  const savedUrl = current.get("REFLEXIO_URL") || "";
   const active = {
-    url: currentUrl,
-    apiKey: current.get("REFLEXIO_URL") ? current.get("REFLEXIO_API_KEY") || "" : "",
+    url: savedUrl,
+    apiKey: savedUrl ? current.get("REFLEXIO_API_KEY") || "" : "",
   };
-  // Missing local settings are distinct from an explicitly saved pair.
-  const saved = migrationConnections(current, active, "");
+  const currentUrl = savedUrl || defaultLocalUrl;
+  const requestedUrl = String(safeUpdate.REFLEXIO_URL || currentUrl);
+  const saved = migrationConnections(current, active);
   if (
-    (!current.get("REFLEXIO_URL") ||
+    (!savedUrl ||
       (currentUrl !== requestedUrl && !sameOrigin(currentUrl, requestedUrl, defaultLocalUrl))) &&
     !("REFLEXIO_API_KEY" in safeUpdate)
   ) {
@@ -225,7 +225,7 @@ export async function writeConfig(
   if (dropUrl) {
     delete safeUpdate.REFLEXIO_URL;
   } else if (returnToLocal) {
-    safeUpdate.REFLEXIO_URL = savedLocalUrl(saved.local.url, defaultLocalUrl);
+    safeUpdate.REFLEXIO_URL = validateLocalUrl(saved.local.url, defaultLocalUrl, true);
     safeUpdate.REFLEXIO_API_KEY = saved.local.apiKey;
   }
   const providedKey = String(update.REFLEXIO_API_KEY ?? "").trim();

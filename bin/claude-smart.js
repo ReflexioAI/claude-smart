@@ -2104,7 +2104,7 @@ function savedInstallConfiguration(captured) {
         (!oldProvider || oldProvider.includes("/"))));
   const defaultLocalUrl = localBackendUrl();
   const active = { url, apiKey };
-  const connections = migrationConnections(env, active, defaultLocalUrl);
+  const connections = migrationConnections(env, active);
   return {
     backend: env.size ? (isRemoteReflexioUrl(url) ? "managed" : "local") : null,
     url,
