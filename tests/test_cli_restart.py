@@ -372,6 +372,33 @@ def test_windows_installer_resolves_configured_opencode_name(
     assert Path(result.stdout.strip()).resolve() == executable.resolve()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX relative PATH resolution")
+@pytest.mark.parametrize("selected", ["opencode", ""])
+def test_posix_saved_opencode_command_ignores_project_relative_path(tmp_path, selected):
+    node = shutil.which("node")
+    assert node is not None
+    installer = Path(__file__).resolve().parents[1] / "bin/claude-smart.js"
+    decoy = tmp_path / "relative-tools"
+    intended = tmp_path / "absolute-tools"
+    for directory in (decoy, intended):
+        directory.mkdir()
+        (directory / "opencode").touch(mode=0o755)
+    result = subprocess.check_output(
+        [
+            node,
+            "-e",
+            "console.log(require(process.argv[1]).resolveOpenCodePath('', process.argv[2], true))",
+            str(installer),
+            selected,
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": os.pathsep.join((decoy.name, str(intended)))},
+        text=True,
+        timeout=10,
+    ).strip()
+    assert Path(result) == intended / "opencode"
+
+
 @pytest.mark.parametrize("on_path", [True, False])
 def test_windows_saved_opencode_command_ignores_the_project_copy(tmp_path, on_path):
     node = shutil.which("node")

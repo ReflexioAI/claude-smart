@@ -291,6 +291,21 @@ test("local read-only configuration can resume learning interactively or explici
   );
 });
 
+test("an existing OpenCode executable is offered even outside PATH", async () => {
+  const config = await configure(
+    { hosts: ["codex"], backend: "local", model: "provider/model", "read-only": false, sharing: "project" },
+    inventory,
+    { backend: "local", opencodePath: "/private/tools/opencode" },
+    async (title, choices) => {
+      assert.match(title, /^Which agent/);
+      assert.ok(choices.some((choice) => choice.value === "opencode"));
+      return "opencode";
+    },
+    true,
+  );
+  assert.equal(config.provider, "opencode");
+});
+
 test("interactive local setup offers an explicit model choice", async () => {
   const prompts = [];
   const ask = async (title, choices, options) => {

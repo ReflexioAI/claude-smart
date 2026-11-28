@@ -38,7 +38,7 @@ else console.log(JSON.stringify({{type:'result',result:'reply'}}));
     executable.chmod(0o755)
     env = dict(os.environ)
     env.pop("CLAUDE_SMART_LEARNING_MODEL", None)
-    env[f"CLAUDE_SMART_{provider.upper()}_PATH"] = str(executable)
+    env["PATH"] = os.pathsep.join((str(tmp_path), env.get("PATH", "")))
     result = subprocess.run(
         [
             node,

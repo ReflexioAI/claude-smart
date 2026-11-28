@@ -238,7 +238,10 @@ async function configure(
   };
   config.userId = config.sharing === "global" ? saved.userId || "global_user" : "";
   if (backend === "local") {
-    const providers = inventory.filter((agent) => agent.available);
+    const providers = inventory.filter((agent) =>
+      agent.available || (agent.host === "opencode" &&
+        (saved.opencodePath?.trim() || (saved.provider === "opencode" && saved.cliPath?.trim()))),
+    );
     config.cliPath = process.env.CLAUDE_SMART_CLI_PATH || saved.cliPath || "";
     config.useLocalCli = saved.useLocalCli || "1";
     const hasCurrent = Boolean(saved.provider || config.cliPath || config.useLocalCli === "0");

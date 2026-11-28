@@ -345,6 +345,8 @@ def test_backend_preserves_native_selection_through_worker_reload(
     for name in (
         "REFLEXIO_NATIVE_CLI_MODEL",
         "CLAUDE_SMART_CLI_MODEL",
+        "CLAUDE_SMART_CLI_PATH",
+        "CLAUDE_SMART_OPENCODE_PATH",
         "CLAUDE_SMART_USE_LOCAL_CLI",
         "CLAUDE_SMART_LEARNING_MODEL",
     ):
@@ -353,6 +355,13 @@ def test_backend_preserves_native_selection_through_worker_reload(
         REFLEXIO_ENV_FILE=str(dotenv),
         CLAUDE_SMART_HOST="unrelated-coding-integration",
     )
+    if reference.startswith("local-cli/opencode/"):
+        executable = tmp_path / ("opencode.cmd" if os.name == "nt" else "opencode")
+        executable.write_text(
+            "@exit /b 0\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n"
+        )
+        executable.chmod(0o755)
+        env["PATH"] = os.pathsep.join((str(tmp_path), env.get("PATH", "")))
     result = subprocess.run(
         [
             sys.executable,

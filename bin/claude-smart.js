@@ -850,7 +850,7 @@ function hasOpenCodeCli() {
 function resolveOpenCodePath(fallbackPath = "", explicitPath = "", legacySelection = false) {
   if (isWindows()) {
     if (!explicitPath.trim()) {
-      const match = resolveCommand(["opencode.cmd", "opencode.exe", "opencode"]);
+      const match = resolveCommand(["opencode.cmd", "opencode.exe", "opencode"], [], legacySelection);
       return match ? resolve(match) : null;
     }
     const { resolveWindowsOpenCodePath } = require("../plugin/scripts/opencode-claude-compat.js");
@@ -861,14 +861,15 @@ function resolveOpenCodePath(fallbackPath = "", explicitPath = "", legacySelecti
   if (opencodePath && (isAbsolute(opencodePath) || basename(opencodePath) !== opencodePath)) {
     return isExecutableFile(opencodePath) ? opencodePath : null;
   }
-  if (opencodePath) return resolvePosixOpenCodeCommand(opencodePath);
-  return resolvePosixOpenCodeCommand("opencode");
+  if (opencodePath) return resolvePosixOpenCodeCommand(opencodePath, legacySelection);
+  return resolvePosixOpenCodeCommand("opencode", legacySelection);
 }
 
-function resolvePosixOpenCodeCommand(name) {
+function resolvePosixOpenCodeCommand(name, legacySelection = false) {
   // The path spelling reaches exec intact. Resolving '..' lexically would
   // change the target when a parent component is a symlink.
   for (const directory of (process.env.PATH ?? "/bin:/usr/bin").split(":").filter(Boolean)) {
+    if (legacySelection && !isAbsolute(directory)) continue;
     const candidate = isAbsolute(directory)
       ? `${directory}/${name}`
       : `${process.cwd()}/${directory}/${name}`;
@@ -2686,8 +2687,9 @@ function validateGuidedOpenCodeLearning(config, saved, withWorkerPath) {
   );
   const hasVariant = config.model?.includes("#");
   const selected = config.cliPath;
-  if (isWindows() && selected && selected === process.env.CLAUDE_SMART_CLI_PATH && !isAbsolute(selected)) {
-    throw new Error("Export CLAUDE_SMART_CLI_PATH as an absolute Windows OpenCode executable path.");
+  if (isWindows() && selected && selected === process.env.CLAUDE_SMART_CLI_PATH &&
+      (!isAbsolute(selected) || !/\.(?:exe|cmd|bat)$/i.test(selected))) {
+    throw new Error("Export CLAUDE_SMART_CLI_PATH as an absolute path to an .exe, .cmd, or .bat OpenCode launcher.");
   }
   let launcher;
   if (selected) {
@@ -3621,11 +3623,11 @@ function downloadFile(url, dest) {
   });
 }
 
-function resolveCommand(names, extraDirs = []) {
+function resolveCommand(names, extraDirs = [], absoluteOnly = false) {
   const pathParts = [
     ...extraDirs,
     ...(process.env.PATH || "").split(isWindows() ? ";" : ":"),
-  ].filter(Boolean);
+  ].filter((dir) => dir && (!absoluteOnly || isAbsolute(dir)));
   for (const dir of pathParts) {
     for (const name of names) {
       const candidate = join(dir, name);
