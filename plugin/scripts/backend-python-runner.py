@@ -306,6 +306,19 @@ def prepare_embedded_backend():
     return start_embedded_backend
 
 
+def report_starting(state: Path, starting: bool) -> None:
+    """Publish whether this launch is preparing, starting, or retrying."""
+    try:
+        if starting:
+            state.touch()
+        else:
+            state.unlink(missing_ok=True)
+    except OSError:
+        print(
+            "[claude-smart] Could not update embedded startup status.", file=sys.stderr
+        )
+
+
 def main() -> int:
     """Mirror claude-smart metadata into env and delegate to Reflexio CLI.
 
@@ -345,6 +358,16 @@ def main() -> int:
     if not reflexio_args:
         return 2
     embedded_backend = "--embedded-backend" in metadata_args
+    startup_token = next(
+        (
+            arg.partition("=")[2]
+            for arg in metadata_args
+            if arg.startswith("--embedded-startup-token=")
+        ),
+        "",
+    )
+    if startup_token and re.fullmatch(r"[A-Za-z0-9]{8}", startup_token) is None:
+        return 2
 
     for arg in metadata_args:
         if not arg.startswith("--claude-smart-") or "=" not in arg:
@@ -383,6 +406,22 @@ def main() -> int:
                     print(exc, file=sys.stderr)
                     return 1
             port = resolve_ports(options, DEFAULT_OSS_PORTS)["backend"]
+            if launch_embedded is not None and startup_token:
+                state = (
+                    Path(os.environ["REFLEXIO_ENV_FILE"]).parent
+                    / f"backend-startup.{startup_token}"
+                )
+                report_starting(state, True)
+                try:
+                    pin_legacy_sqlite_db_path(port, options.backend_host)
+                    launch_embedded(
+                        host=options.backend_host,
+                        port=port,
+                        on_starting=lambda starting: report_starting(state, starting),
+                    )
+                finally:
+                    report_starting(state, False)
+                return 0
             pin_legacy_sqlite_db_path(port, options.backend_host)
             if launch_embedded is not None:
                 launch_embedded(host=options.backend_host, port=port)
