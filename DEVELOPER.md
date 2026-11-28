@@ -145,10 +145,14 @@ worker setting and start the current bundled backend once during a maintenance
 window. Its startup pins the existing database and records the binding. Repeat
 the check before switching.
 
-Once the binding verifies, stop the bundled backend and run standalone Reflexio
-on a different loopback port. Run this from a directory without a `.env` file
-so the explicit settings path is selected, including when `~/.claude-smart`
-is a symlink.
+Once the binding verifies, save `CLAUDE_SMART_BACKEND_AUTOSTART=0` in
+`~/.claude-smart/.env` before stopping the bundled backend. Keep it disabled
+until Setup has saved the standalone endpoint so a new session cannot start
+another backend against the same database during the switch.
+
+Run standalone Reflexio on a different loopback port. Use a directory without
+a `.env` file so the explicit settings path is selected, including when
+`~/.claude-smart` is a symlink.
 
 ```sh
 reflexio services start --only backend --backend-port 18071 --no-reload --workers 2
