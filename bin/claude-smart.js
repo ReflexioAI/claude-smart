@@ -19,6 +19,7 @@
 const { execSync, spawn, spawnSync } = require("child_process");
 const crypto = require("crypto");
 const {
+  conflictingLegacyConnection,
   isRemoteReflexioUrl,
   rotateConnections,
   migrationConnections,
@@ -2101,11 +2102,15 @@ function savedInstallConfiguration(captured) {
       (canonical !== undefined && legacySelection && canonical !== oldTarget) ||
       (canonical === undefined && (legacySelection || legacyHostFallback) && oldEnabled &&
         (!oldProvider || oldProvider.includes("/"))));
-  const connections = migrationConnections(env, { url, apiKey }, localBackendUrl());
+  const defaultLocalUrl = localBackendUrl();
+  const active = { url, apiKey };
+  const connections = migrationConnections(env, active, defaultLocalUrl);
   return {
     backend: env.size ? (isRemoteReflexioUrl(url) ? "managed" : "local") : null,
     url,
     apiKey,
+    defaultLocalUrl,
+    connectionConflict: conflictingLegacyConnection(env, active, defaultLocalUrl),
     provider: canonical === undefined ? (legacySelection ? oldProvider : undefined) : canonicalParts?.[1],
     nativeTarget: canonical,
     model: ambiguousNativeTarget ? "" : canonical === undefined ? oldModel : canonicalParts?.slice(2).join("/") || "",
@@ -2145,6 +2150,7 @@ function planInstallSettings(config, captured, saved) {
     { url: saved.url, apiKey: saved.apiKey },
     values.REFLEXIO_URL,
     localBackendUrl(),
+    { confirmActiveEndpoint: config.confirmActiveEndpoint },
   ));
   if (config.backend === "local") {
     if (RETIRED_LEARNING_ENVS.some((key) => process.env[key]))

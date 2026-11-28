@@ -633,12 +633,15 @@ def test_unchanged_historical_managed_url_preserves_its_key(
     assert result["CLAUDE_SMART_READ_ONLY"] is True
 
 
+@pytest.mark.parametrize(
+    "local_url",
+    ["http://localhost:18071/?legacy=yes#saved", "http://localhost:08071/"],
+)
 def test_managed_save_preserves_legacy_local_url_components(
-    compiled_dashboard, tmp_path
+    compiled_dashboard, tmp_path, local_url
 ):
     state = tmp_path / ".claude-smart"
     state.mkdir()
-    local_url = "http://localhost:18071/?legacy=yes#saved"
     (state / ".env").write_text(
         'REFLEXIO_URL="https://managed.example/"\nREFLEXIO_API_KEY="managed-key"\n'
         f'CLAUDE_SMART_LOCAL_URL="{local_url}"\nCLAUDE_SMART_LOCAL_API_KEY="local-key"\n'
@@ -647,6 +650,7 @@ def test_managed_save_preserves_legacy_local_url_components(
         compiled_dashboard,
         tmp_path,
         """
+      process.env.BACKEND_PORT = "18071";
       const config = require('./config-file');
       const sources = require('./data-source');
       (async () => {
@@ -679,3 +683,108 @@ def test_cleaning_a_legacy_url_keeps_its_same_origin_key(compiled_dashboard, tmp
     )
     assert result["REFLEXIO_URL"] == "https://managed.example/"
     assert result["REFLEXIO_API_KEY"] == "active-key"
+
+
+@pytest.mark.parametrize(
+    ("url", "provided_key", "expected_key"),
+    [
+        ("https://another.example/v2", None, "legacy-key"),
+        ("https://current.example/", "new-active-key", "new-active-key"),
+    ],
+)
+def test_configure_can_choose_which_conflicting_endpoint_to_keep(
+    compiled_dashboard, tmp_path, url, provided_key, expected_key
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    (state / ".env").write_text(
+        'REFLEXIO_URL="https://current.example/"\nREFLEXIO_API_KEY="current"\n'
+        'CLAUDE_SMART_MANAGED_URL="https://another.example/"\n'
+        'CLAUDE_SMART_MANAGED_API_KEY="legacy-key"\n'
+        'CLAUDE_SMART_LOCAL_URL="http://localhost:18123/"\n'
+    )
+    update = {"REFLEXIO_URL": url}
+    if provided_key is not None:
+        update["REFLEXIO_API_KEY"] = provided_key
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        f"""
+      const config = require('./config-file');
+      const sources = require('./data-source');
+      (async () => {{
+        await config.writeConfig({json.dumps(update)});
+        console.log(JSON.stringify(await sources.dataSources()));
+      }})();
+    """,
+    )
+    assert result["managed"] == {"url": url, "apiKey": expected_key}
+    assert result["local"] == {"url": "http://localhost:18123/", "apiKey": ""}
+    assert "CLAUDE_SMART_MANAGED_URL" not in (state / ".env").read_text()
+
+
+def test_configure_does_not_move_a_key_from_an_explicit_port_to_the_bundled_alias(
+    compiled_dashboard, tmp_path
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    (state / ".env").write_text(
+        'REFLEXIO_URL="http://localhost:08071/"\nREFLEXIO_API_KEY="other-port-key"\n'
+    )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      process.env.BACKEND_PORT = "18071";
+      const config = require('./config-file');
+      const sources = require('./data-source');
+      (async () => {
+        await config.writeConfig({REFLEXIO_URL:'http://localhost:8071/'});
+        console.log(JSON.stringify(await sources.selectedConnection(new Request('http://localhost/'))));
+      })();
+    """,
+    )
+    assert result == {"source": "local", "url": "http://localhost:18071", "apiKey": ""}
+
+
+@pytest.mark.parametrize(
+    ("url", "key"),
+    [
+        ("https://current.example/", "current-key"),
+        ("https://another.example/", "legacy-key"),
+    ],
+)
+def test_unattended_setup_uses_the_key_for_the_explicit_saved_endpoint(
+    compiled_dashboard, tmp_path, url, key
+):
+    guide = json.dumps(str(ROOT / "bin/install-guide.js"))
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        f"""
+      const guide = require({guide});
+      const settings = require('./connection-settings');
+      const values = new Map([
+        ['CLAUDE_SMART_MANAGED_URL', 'https://another.example/'],
+        ['CLAUDE_SMART_MANAGED_API_KEY', 'legacy-key'],
+      ]);
+      const active = {{url:'https://current.example/', apiKey:'current-key'}};
+      const defaultLocalUrl = 'http://localhost:18071/';
+      const saved = {{
+        ...active, backend:'managed', defaultLocalUrl,
+        connectionConflict:settings.conflictingLegacyConnection(values, active, defaultLocalUrl),
+      }};
+      (async () => {{
+        const config = await guide.configure(
+          {{hosts:['claude-code'],backend:'managed',url:{json.dumps(url)}}},
+          [{{host:'claude-code',available:true}}],
+          saved, undefined, false,
+        );
+        const updated = settings.rotateConnections(values, active, config.url, defaultLocalUrl, config);
+        console.log(JSON.stringify({{url: config.url, apiKey: config.apiKey, updated}}));
+      }})();
+    """,
+    )
+    assert result["url"] == url
+    assert result["apiKey"] == key
+    assert result["updated"]["CLAUDE_SMART_MANAGED_URL"] is None

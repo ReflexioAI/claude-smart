@@ -10,10 +10,12 @@ import os from "node:os";
 import path from "node:path";
 import type { ClaudeSmartConfig } from "./types";
 import {
+  conflictingLegacyConnection,
   connectionKeys,
   isRemoteReflexioUrl,
   keyForOrigin,
   migrationConnections,
+  resolveBackendUrl,
   sameOrigin,
   rotateConnections,
   snapshotConnections,
@@ -155,13 +157,7 @@ export async function managedReflexioSettings() {
  * empty: the proxy then uses its own default and sends no key.)
  */
 export function deriveFromBackendPort(url: string): string {
-  const defaults = new Set([
-    "http://localhost:8071",
-    "http://localhost:8071/",
-    "http://127.0.0.1:8071",
-    "http://127.0.0.1:8071/",
-  ]);
-  return defaults.has(url) ? defaultReflexioUrl() : url;
+  return resolveBackendUrl(url, defaultReflexioUrl());
 }
 
 export async function writeConfig(
@@ -194,7 +190,8 @@ export async function writeConfig(
   // Keep opaque host model IDs out of a second dashboard grammar.
   await fs.mkdir(path.dirname(file), { recursive: true });
 
-  const currentUrl = current.get("REFLEXIO_URL") || defaultReflexioUrl();
+  const defaultLocalUrl = defaultReflexioUrl();
+  const currentUrl = current.get("REFLEXIO_URL") || defaultLocalUrl;
   const requestedUrl = String(safeUpdate.REFLEXIO_URL || currentUrl);
   const active = {
     url: currentUrl,
@@ -202,12 +199,14 @@ export async function writeConfig(
   };
   if (
     (!current.get("REFLEXIO_URL") ||
-      (currentUrl !== requestedUrl && !sameOrigin(currentUrl, requestedUrl))) &&
+      (currentUrl !== requestedUrl && !sameOrigin(currentUrl, requestedUrl, defaultLocalUrl))) &&
     !("REFLEXIO_API_KEY" in safeUpdate)
   ) {
     const source = isRemoteReflexioUrl(requestedUrl) ? "managed" : "local";
-    const saved = migrationConnections(current, active, defaultReflexioUrl());
-    const rememberedKey = keyForOrigin(saved[source], requestedUrl);
+    const saved = migrationConnections(current, active, defaultLocalUrl);
+    const conflict = conflictingLegacyConnection(current, active, defaultLocalUrl);
+    const rememberedKey = keyForOrigin(saved[source], requestedUrl, defaultLocalUrl) ||
+      (conflict ? keyForOrigin(conflict, requestedUrl, defaultLocalUrl) : "");
     if (source === "managed" && !rememberedKey) {
       throw new Error("Changing managed endpoints requires an API key for that endpoint");
     }
@@ -223,6 +222,7 @@ export async function writeConfig(
   if (dropUrl) {
     delete safeUpdate.REFLEXIO_URL;
   }
+  const providedKey = String(update.REFLEXIO_API_KEY ?? "").trim();
   const updates: Record<string, string | null> = {
     ...Object.fromEntries(
       Object.entries(safeUpdate).map(([key, value]) => [key, formatValue(key, value)]),
@@ -230,9 +230,12 @@ export async function writeConfig(
     ...rotateConnections(
       current,
       active,
-      dropUrl ? defaultReflexioUrl() : finalValue("REFLEXIO_URL"),
-      defaultReflexioUrl(),
-      "REFLEXIO_API_KEY" in update && !String(update.REFLEXIO_API_KEY || "").trim(),
+      dropUrl ? defaultLocalUrl : finalValue("REFLEXIO_URL"),
+      defaultLocalUrl,
+      {
+        discardActiveKey: "REFLEXIO_API_KEY" in update && !providedKey,
+        confirmActiveEndpoint: Boolean(update.REFLEXIO_URL && providedKey),
+      },
     ),
   };
   if (updates.CLAUDE_SMART_CLI_TIMEOUT?.trim() === "") {

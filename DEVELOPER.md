@@ -109,7 +109,10 @@ When upgrading, confirm setup before opening the new dashboard. Setup converts
 the previously saved connection for the other backend and removes the old
 role-specific rows. Configure saves can perform the same conversion. If the
 old file has a separate credentialed endpoint for the active backend as well,
-choose the endpoint to retain for that backend before confirming setup.
+pass the endpoint to retain with Setup's `--url` option. In Configure, enter
+the legacy endpoint to use its saved key, or re-enter the active endpoint's
+key to confirm that you want to keep it. Unrelated saves leave both entries
+available for that choice.
 
 Keep the settings file private when rolling back. Older releases can use the
 current active pair, and their dashboard needs the fallback pair re-entered

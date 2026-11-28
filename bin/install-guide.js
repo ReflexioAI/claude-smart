@@ -1,6 +1,6 @@
 "use strict";
 
-const { sameOrigin, validateLocalUrl } = require("../plugin/scripts/connection-settings.js");
+const { keyForOrigin, validateLocalUrl } = require("../plugin/scripts/connection-settings.js");
 
 // Dependency-free terminal UI: this file ships in the npm package's bin directory.
 const readline = require("readline");
@@ -227,6 +227,7 @@ async function configure(
   const config = {
     hosts,
     backend,
+    confirmActiveEndpoint: Boolean(options.url),
     readOnly: options["read-only"] ?? saved.readOnly ?? false,
     sharing: options.sharing || saved.sharing || "project",
   };
@@ -338,10 +339,12 @@ async function configure(
     const savedLocalUrl = saved.backend === "local" ? saved.url : saved.localUrl;
     config.url = options.url || savedLocalUrl || "";
     if (config.url) config.url = validateLocalUrl(config.url);
-    config.apiKey =
-      config.url && sameOrigin(config.url, savedLocalUrl)
-        ? (saved.backend === "local" ? saved.apiKey : saved.localApiKey) || ""
-        : "";
+    config.apiKey = keyForOrigin(
+      { url: savedLocalUrl, apiKey: saved.backend === "local" ? saved.apiKey : saved.localApiKey },
+      config.url,
+      saved.defaultLocalUrl,
+    ) || (saved.connectionConflict
+      ? keyForOrigin(saved.connectionConflict, config.url, saved.defaultLocalUrl) : "");
   } else {
     if (options.model || options.provider)
       throw new Error(
@@ -359,11 +362,12 @@ async function configure(
     );
     config.apiKey = options["api-key-env"]
       ? process.env[options["api-key-env"]]
-      : sameOrigin(savedManagedUrl, config.url)
-        ? saved.backend === "managed"
-          ? saved.apiKey
-          : saved.managedApiKey
-        : "";
+      : keyForOrigin(
+          { url: savedManagedUrl, apiKey: saved.backend === "managed" ? saved.apiKey : saved.managedApiKey },
+          config.url,
+          saved.defaultLocalUrl,
+        ) || (saved.connectionConflict
+          ? keyForOrigin(saved.connectionConflict, config.url, saved.defaultLocalUrl) : "");
     if (!config.apiKey && interactive)
       config.apiKey = await ask("Reflexio API key (hidden)", [], { text: true, secret: true });
     if (!config.apiKey?.trim())

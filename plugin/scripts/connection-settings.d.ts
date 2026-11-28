@@ -3,14 +3,20 @@ type Source = "local" | "managed";
 
 export const connectionKeys: string[];
 export function isRemoteReflexioUrl(url: string): boolean;
-export function sameOrigin(left: string, right: string): boolean;
-export function keyForOrigin(connection: Connection, requestedUrl: string): string;
+export function resolveBackendUrl(url: string, defaultLocalUrl: string): string;
+export function sameOrigin(left: string, right: string, defaultLocalUrl: string): boolean;
+export function keyForOrigin(
+  connection: Connection, requestedUrl: string, defaultLocalUrl: string,
+): string;
+export function conflictingLegacyConnection(
+  values: ReadonlyMap<string, string>, active: Connection, defaultLocalUrl: string,
+): Connection | null;
 export function rotateConnections(
   values: ReadonlyMap<string, string>,
   active: Connection,
   nextUrl: string,
   defaultLocalUrl: string,
-  discardActiveKey?: boolean,
+  options?: { discardActiveKey?: boolean; confirmActiveEndpoint?: boolean },
 ): Record<string, string | null>;
 type Connections = { defaultSource: Source; local: Connection; managed: Connection };
 export function snapshotConnections(
