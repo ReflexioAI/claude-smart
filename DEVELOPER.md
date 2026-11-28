@@ -146,9 +146,14 @@ window. Its startup pins the existing database and records the binding. Repeat
 the check before switching.
 
 Once the binding verifies, save `CLAUDE_SMART_BACKEND_AUTOSTART=0` in
-`~/.claude-smart/.env` before stopping the bundled backend. Keep it disabled
-until Setup has saved the standalone endpoint so a new session cannot start
-another backend against the same database during the switch.
+`~/.claude-smart/.env` and clear or disable any exported overrides in your
+coding hosts and shells. Verify that the bundled backend stays stopped before
+launching standalone Reflexio. Keep autostart disabled until Setup saves the
+standalone endpoint so both processes cannot open the same database.
+
+If you use native learning, verify the intended CLI executable. Put it on
+the standalone process's `PATH` or set `CLAUDE_SMART_CLI_PATH` to its absolute
+path. A guided runtime's launcher receipt is specific to that runtime.
 
 Run standalone Reflexio on a different loopback port. Use a directory without
 a `.env` file so the explicit settings path is selected, including when
