@@ -45,10 +45,11 @@ function pair(values, [urlKey, apiKey]) {
   return { url, apiKey: url ? values.get(apiKey) || "" : "" };
 }
 
-function snapshotConnections(values, active) {
+function snapshotConnections(env, active) {
   const defaultSource = role(active.url);
   const otherSource = defaultSource === "local" ? "managed" : "local";
-  const alternate = pair(values, [ALTERNATE_URL, ALTERNATE_KEY]);
+  const url = env.get(ALTERNATE_URL) || "";
+  const alternate = { url, apiKey: url ? env.get(ALTERNATE_KEY) || "" : "" };
   return {
     defaultSource,
     [defaultSource]: active,
