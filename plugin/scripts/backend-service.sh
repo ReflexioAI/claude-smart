@@ -100,7 +100,6 @@ backend_pid_key="$(
 backend_pid_key="${backend_pid_key:-default}"
 PID_FILE="$STATE_DIR/backend.$backend_pid_key.pid"
 SHARED_PID_FILE="$STATE_DIR/backend.pid"
-STARTUP_FILE_PREFIX="$STATE_DIR/backend-startup."
 LOG_FILE="$STATE_DIR/backend.log"
 LOG_MAX_BYTES="$(claude_smart_log_max_bytes)"
 mkdir -p "$STATE_DIR"
@@ -755,26 +754,18 @@ backend_pid_is_legacy_same_root_shared() {
   pid_cwd_matches_current_plugin_root "$pid"
 }
 
-recorded_backend_startup_file() {
+recorded_backend_supervisor_owns_service() {
   local pid cmdline
   pid="$(recorded_backend_pid 2>/dev/null || true)"
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
   cmdline="$(claude_smart_pid_command "$pid" | tr '\n' ' ' || true)"
-  case "$cmdline" in
-    *backend-python-runner.py*--claude-smart-backend=1*--embedded-backend*) ;;
+  # The detached runner retains these arguments before Python starts and
+  # throughout listener retries. Health alone cannot revoke its ownership.
+  case "$cmdline " in
+    *backend-python-runner.py*--claude-smart-backend=1*--embedded-backend*" --embedded-owner-port=$PORT "*)
+      return 0 ;;
     *) return 1 ;;
   esac
-  if [[ "$cmdline" =~ --embedded-startup-token=([a-zA-Z0-9]{8})[^a-zA-Z0-9] ]]; then
-    printf '%s\n' "$STARTUP_FILE_PREFIX${BASH_REMATCH[1]}"
-  else
-    return 1
-  fi
-}
-
-recorded_backend_startup_pending() {
-  local file
-  file="$(recorded_backend_startup_file)" || return 1
-  [ -f "$file" ]
 }
 
 kill_pid_if_directionally_owned() {
@@ -793,7 +784,6 @@ kill_pid_if_directionally_owned() {
 }
 
 kill_recorded_backend() {
-  startup_file="$(recorded_backend_startup_file 2>/dev/null || true)"
   pid="$(recorded_backend_pid 2>/dev/null || true)"
   if [ -n "$pid" ]; then
     if ! kill_pid_if_directionally_owned "$pid"; then
@@ -801,7 +791,6 @@ kill_recorded_backend() {
         "[claude-smart] backend: recorded pid $pid is not owned by this plugin; removing stale root-specific pid file"
     fi
     rm -f "$PID_FILE"
-    if [ -n "$startup_file" ]; then rm -f "$startup_file"; fi
   fi
   shared_pid="$(shared_backend_pid 2>/dev/null || true)"
   if [ -n "$shared_pid" ]; then
@@ -935,9 +924,9 @@ case "$CMD" in
       embedding_current_or_compatible || log_embedding_degraded
       emit_ok; exit 0
     fi
-    if recorded_backend_startup_pending; then
+    if recorded_backend_supervisor_owns_service; then
       claude_smart_append_capped_log "$LOG_FILE" "$LOG_MAX_BYTES" \
-        "[claude-smart] backend: embedded supervisor is starting the backend; skipping duplicate start"
+        "[claude-smart] backend: embedded supervisor owns the backend; skipping duplicate start"
       emit_ok; exit 0
     fi
     # Everything above only accepts an existing healthy backend; everything
@@ -964,12 +953,12 @@ case "$CMD" in
       exit 0
     fi
     # Preflight can overlap a retry or the backend becoming healthy.
-    if backend_current_or_compatible || recorded_backend_startup_pending; then
+    if backend_current_or_compatible || recorded_backend_supervisor_owns_service; then
       emit_ok; exit 0
     fi
     if recorded_backend_pid_alive; then
       claude_smart_append_capped_log "$LOG_FILE" "$LOG_MAX_BYTES" \
-        "[claude-smart] backend: recorded backend process is unhealthy outside supervised startup; restarting"
+        "[claude-smart] backend: recorded backend process has no supervisor for this port; restarting"
       kill_recorded_backend
       sleep 1
     fi
@@ -1010,21 +999,13 @@ case "$CMD" in
     # The runner streams the backend's own output into "$LOG_FILE" through the
     # capped appender. Its own fds are closed by claude_smart_spawn_detached so
     # a long-lived daemon cannot hold the hook's stdout.
-    if ! startup_file="$(mktemp "$STARTUP_FILE_PREFIX"XXXXXXXX)"; then
-      emit_start_failure "could not allocate embedded startup state"
-      exit 0
-    fi
-    startup_token="${startup_file#"$STARTUP_FILE_PREFIX"}"
-    # Allocate a unique token without leaving a false startup record when
-    # the runner refuses before reaching the supervisor.
-    rm -f -- "$startup_file"
     claude_smart_spawn_detached bash "$HERE/backend-log-runner.sh" \
       "$LOG_FILE" "$LOG_MAX_BYTES" -- \
       env PYTHONIOENCODING="${PYTHONIOENCODING:-utf-8}" \
       PYTHONPATH="$backend_pythonpath" \
       "$backend_python" "$HERE/backend-python-runner.py" \
       --claude-smart-backend=1 \
-      --embedded-backend "--embedded-startup-token=$startup_token" \
+      --embedded-backend "--embedded-owner-port=$PORT" \
       "--claude-smart-plugin-root=$PLUGIN_ROOT_CANONICAL" \
       "--claude-smart-version=$PLUGIN_VERSION" \
       "--claude-smart-reflexio-vendor-root=$VENDORED_REFLEXIO_FOR_PYTHON" \
