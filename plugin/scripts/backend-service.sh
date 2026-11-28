@@ -613,22 +613,16 @@ preflight_bundled_reflexio_runtime() {
   preflight_failure="$VENDOR_PREFLIGHT_FAILURE"
   preflight_exit=1
   model_preflight_failure=0
-  if [ -n "${CLAUDE_SMART_BACKEND_WORKERS:-}" ] \
-    && ! [ "$CLAUDE_SMART_BACKEND_WORKERS" -eq 1 ] 2>/dev/null; then
-    preflight_failure="CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled backend, or keep multiple workers with standalone Reflexio and select its endpoint in Setup."
-    preflight_exit=78
-    return 1
-  fi
   ensure_vendored_reflexio_active || return 1
   prepare_backend_import_context
   verify_bundled_reflexio_import "$backend_python" "$backend_pythonpath" "$VENDORED_REFLEXIO_FOR_PYTHON" || return 1
   if selection_error=$(prepare_backend_launch_environment && PYTHONPATH="$backend_pythonpath" "$backend_python" "$HERE/backend-python-runner.py" --check-learning-model --embedded-backend 2>/dev/null); then
     return 0
   else
-    if [ "$?" -eq 3 ]; then
-      preflight_failure="$selection_error"
-      model_preflight_failure=1
-    fi
+    case "$?" in
+      78) preflight_failure="$selection_error"; preflight_exit=78 ;;
+      3) preflight_failure="$selection_error"; model_preflight_failure=1 ;;
+    esac
     return 1
   fi
 }

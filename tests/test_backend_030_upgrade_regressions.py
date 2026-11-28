@@ -216,6 +216,49 @@ def _run_selected_command(
     )
 
 
+@pytest.mark.parametrize(
+    ("exported", "saved", "exit_code"),
+    [
+        ("2", "", 78),
+        (None, 'export CLAUDE_SMART_BACKEND_WORKERS="2" # workers\n', 78),
+        (None, "CLAUDE_SMART_BACKEND_WORKERS=1 # default\n", 0),
+        (None, "CLAUDE_SMART_BACKEND_WORKERS=2\nCLAUDE_SMART_BACKEND_WORKERS=1\n", 78),
+        ("1", "CLAUDE_SMART_BACKEND_WORKERS=2\n", 0),
+        ("", "CLAUDE_SMART_BACKEND_WORKERS=2\n", 0),
+    ],
+)
+def test_worker_preflight_reads_dotenv_with_old_assignment_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    exported: str | None,
+    saved: str,
+    exit_code: int,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setting = "CLAUDE_SMART_BACKEND_WORKERS"
+    if exported is None:
+        monkeypatch.delenv(setting, raising=False)
+    else:
+        monkeypatch.setenv(setting, exported)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(saved)
+    main = runpy.run_path(str(RUNNER))["main"]
+    monkeypatch.setitem(main.__globals__, "CLAUDE_SMART_ENV_PATH", dotenv)
+    for check in (
+        "prepare_native_sdk_environment",
+        "check_openclaw_configuration",
+        "prepare_embedded_backend",
+    ):
+        monkeypatch.setitem(main.__globals__, check, lambda: None)
+    monkeypatch.setattr(
+        sys, "argv", ["runner", "--check-learning-model", "--embedded-backend"]
+    )
+
+    assert main() == exit_code
+    assert (setting in capsys.readouterr().out) is bool(exit_code)
+    assert dotenv.read_text() == saved
+
+
 @requires_vendor
 @pytest.mark.parametrize(
     ("mode", "exit_code", "message"),

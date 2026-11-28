@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import os
+import re
 import runpy
 import sqlite3
 import sys
 from importlib.util import find_spec
 from pathlib import Path
 
+from claude_smart.env_config import (
+    CLAUDE_SMART_ENV_PATH,
+    RETIRED_BACKEND_WORKERS_ENV,
+)
 from claude_smart.native_selection import (
     LearningSelectionError,
     admit_native_learning_target,
@@ -21,6 +26,32 @@ LEGACY_DB_FILENAME = "reflexio.db"
 ORG_ID = "claude-smart"
 LEGACY_ORG_ENV = "REFLEXIO_DEFAULT_ORG_ID"
 LEGACY_MODEL_ENV = "CLAUDE_SMART_CLI_MODEL"
+
+RETIRED_WORKERS_MESSAGE = (
+    "CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled "
+    "backend, or keep multiple workers with standalone Reflexio and select "
+    "its endpoint in Setup."
+)
+
+
+def has_retired_worker_override() -> bool:
+    value = os.environ.get(RETIRED_BACKEND_WORKERS_ENV)
+    if value is None:
+        from dotenv.main import DotEnv
+
+        # Old plugin loads used the first saved assignment. Use dotenv syntax
+        # for comments and quotes while retaining that order for migration.
+        dotenv = DotEnv(CLAUDE_SMART_ENV_PATH, encoding="utf-8-sig", interpolate=False)
+        value = next(
+            (
+                value
+                for key, value in dotenv.parse()
+                if key == RETIRED_BACKEND_WORKERS_ENV
+            ),
+            None,
+        )
+    normalized = (value or "").strip()
+    return bool(normalized and not re.fullmatch(r"\+?0*1", normalized))
 
 
 def normalize_inherited_org_selector() -> bool:
@@ -289,6 +320,9 @@ def main() -> int:
         ["--check-learning-model"],
         ["--check-learning-model", "--embedded-backend"],
     ):
+        if "--embedded-backend" in sys.argv[1:] and has_retired_worker_override():
+            print(RETIRED_WORKERS_MESSAGE)
+            return 78
         try:
             prepare_native_sdk_environment()
             check_openclaw_configuration()
@@ -338,6 +372,9 @@ def main() -> int:
             prepare_native_sdk_environment()
             launch_embedded = None
             if embedded_backend:
+                if has_retired_worker_override():
+                    print(RETIRED_WORKERS_MESSAGE, file=sys.stderr)
+                    return 78
                 try:
                     launch_embedded = prepare_embedded_backend()
                 except LearningSelectionError as exc:

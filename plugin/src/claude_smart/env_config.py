@@ -29,6 +29,7 @@ LEGACY_REFLEXIO_ENV_PATH = Path.home() / ".reflexio" / ".env"
 INSTALL_COMPLETION_COMMENT = "# claude-smart: legacy-env checked"
 REFLEXIO_URL_ENV = "REFLEXIO_URL"
 CLAUDE_SMART_READ_ONLY_ENV = "CLAUDE_SMART_READ_ONLY"
+RETIRED_BACKEND_WORKERS_ENV = "CLAUDE_SMART_BACKEND_WORKERS"
 NATIVE_MODEL_ENV = "REFLEXIO_NATIVE_CLI_MODEL"
 NATIVE_SELECTION_CONFIRMED_COMMENT = "# claude-smart: native learning confirmed v1"
 
@@ -117,6 +118,7 @@ def load_reflexio_env(path: Path | None = None) -> None:
         key, value = parsed
         if key in RETIRED_LEARNING_ENVS or key in {
             NATIVE_MODEL_ENV,
+            RETIRED_BACKEND_WORKERS_ENV,
             "CLAUDE_SMART_HOST",
         }:
             # The backend owns learning intent; the dispatcher owns hook identity.

@@ -128,11 +128,16 @@ them to choose how to run it. Remove the retired setting to use the bundled
 backend.
 
 For multiple workers, first verify that the settings address is already bound
-to the Claude Smart SQLite database. From the standalone Reflexio installation's
-Python environment, run:
+to the Claude Smart SQLite database. Use the same exported Reflexio home for
+verification and launch. It defaults to `$HOME` for the bundled backend.
+If you started the bundled backend with a custom exported `REFLEXIO_LOG_DIR`,
+set that same value here. From the standalone Reflexio installation's Python
+environment, run:
 
 ```sh
-python -c 'import sys; from pathlib import Path; from reflexio.local_instance import configured_local_org_id; assert configured_local_org_id(address=Path(sys.argv[1])) == "claude-smart"' "$HOME/.claude-smart/.env"
+export REFLEXIO_ENV_FILE="$HOME/.claude-smart/.env"
+export REFLEXIO_LOG_DIR="${REFLEXIO_LOG_DIR:-$HOME}"
+python -c 'import os; from pathlib import Path; from reflexio.local_instance import configured_local_org_id; raise SystemExit(configured_local_org_id(address=Path(os.environ["REFLEXIO_ENV_FILE"])) != "claude-smart")'
 ```
 
 If this check fails because an older install has no binding, remove the retired
@@ -146,8 +151,7 @@ so the explicit settings path is selected, including when `~/.claude-smart`
 is a symlink.
 
 ```sh
-REFLEXIO_ENV_FILE="$HOME/.claude-smart/.env" reflexio services start \
-  --only backend --backend-port 18071 --no-reload --workers 2
+reflexio services start --only backend --backend-port 18071 --no-reload --workers 2
 ```
 
 Select that explicit local URL in Setup. If the standalone endpoint requires
