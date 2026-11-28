@@ -18,6 +18,7 @@ import {
   resolveBackendUrl,
   sameOrigin,
   rotateConnections,
+  savedLocalUrl,
   snapshotConnections,
 } from "../../scripts/connection-settings.js";
 
@@ -197,13 +198,14 @@ export async function writeConfig(
     url: currentUrl,
     apiKey: current.get("REFLEXIO_URL") ? current.get("REFLEXIO_API_KEY") || "" : "",
   };
+  // Missing local settings are distinct from an explicitly saved pair.
+  const saved = migrationConnections(current, active, "");
   if (
     (!current.get("REFLEXIO_URL") ||
       (currentUrl !== requestedUrl && !sameOrigin(currentUrl, requestedUrl, defaultLocalUrl))) &&
     !("REFLEXIO_API_KEY" in safeUpdate)
   ) {
     const source = isRemoteReflexioUrl(requestedUrl) ? "managed" : "local";
-    const saved = migrationConnections(current, active, defaultLocalUrl);
     const conflict = conflictingLegacyConnection(current, active, defaultLocalUrl);
     const rememberedKey = keyForOrigin(saved[source], requestedUrl, defaultLocalUrl) ||
       (conflict ? keyForOrigin(conflict, requestedUrl, defaultLocalUrl) : "");
@@ -216,11 +218,15 @@ export async function writeConfig(
     key in safeUpdate
       ? String(safeUpdate[key] ?? "")
       : (current.get(key) ?? "");
-  const dropUrl =
+  const returnToLocal =
     !finalValue("REFLEXIO_API_KEY").trim() &&
-    isRemoteReflexioUrl(finalValue("REFLEXIO_URL"));
+    isRemoteReflexioUrl(finalValue("REFLEXIO_URL") || currentUrl);
+  const dropUrl = returnToLocal && !saved.local.url;
   if (dropUrl) {
     delete safeUpdate.REFLEXIO_URL;
+  } else if (returnToLocal) {
+    safeUpdate.REFLEXIO_URL = savedLocalUrl(saved.local.url, defaultLocalUrl);
+    safeUpdate.REFLEXIO_API_KEY = saved.local.apiKey;
   }
   const providedKey = String(update.REFLEXIO_API_KEY ?? "").trim();
   const updates: Record<string, string | null> = {
@@ -233,7 +239,7 @@ export async function writeConfig(
       dropUrl ? defaultLocalUrl : finalValue("REFLEXIO_URL"),
       defaultLocalUrl,
       {
-        discardActiveKey: "REFLEXIO_API_KEY" in update && !providedKey,
+        discardActiveKey: returnToLocal || ("REFLEXIO_API_KEY" in update && !providedKey),
         confirmActiveEndpoint: Boolean(update.REFLEXIO_URL && providedKey),
       },
     ),

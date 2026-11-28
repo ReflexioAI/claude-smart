@@ -80,6 +80,16 @@ function sameOrigin(left, right, defaultLocalUrl) {
   return leftOrigin !== null && leftOrigin === origin(right, defaultLocalUrl);
 }
 
+function savedLocalUrl(value, defaultLocalUrl) {
+  const validated = validateLocalUrl(value, true);
+  if (!sameOrigin(value, validated, defaultLocalUrl)) {
+    throw new Error(
+      "Converting the saved local endpoint would change its destination. Use an explicit loopback URL for the intended port before migrating the saved connection.",
+    );
+  }
+  return validated;
+}
+
 function keyForOrigin(connection, requestedUrl, defaultLocalUrl) {
   return sameOrigin(connection.url, requestedUrl, defaultLocalUrl) ? connection.apiKey : "";
 }
@@ -153,7 +163,7 @@ function rotateConnections(
     : { url: active.url, apiKey: discardActiveKey ? "" : active.apiKey };
   const alternateUrl = !hasAlternate && previousRole === "managed" &&
     role(nextUrl) === previousRole && alternate.url
-    ? validateLocalUrl(alternate.url, true)
+    ? savedLocalUrl(alternate.url, defaultLocalUrl)
     : alternate.url;
   return {
     [ALTERNATE_URL]: alternateUrl,
@@ -171,6 +181,7 @@ module.exports = {
   resolveBackendUrl,
   rotateConnections,
   sameOrigin,
+  savedLocalUrl,
   snapshotConnections,
   validateLocalUrl,
 };

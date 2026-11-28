@@ -747,6 +747,75 @@ def test_configure_does_not_move_a_key_from_an_explicit_port_to_the_bundled_alia
     assert result == {"source": "local", "url": "http://localhost:18071", "apiKey": ""}
 
 
+def test_migration_refuses_a_local_url_that_normalizes_into_the_bundled_alias(
+    compiled_dashboard, tmp_path
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    settings = state / ".env"
+    settings.write_text(
+        'REFLEXIO_URL="https://managed.example/"\nREFLEXIO_API_KEY="managed-key"\n'
+        'CLAUDE_SMART_LOCAL_URL="http://127.1:8071/"\nCLAUDE_SMART_LOCAL_API_KEY="local-key"\n'
+    )
+    original = settings.read_bytes()
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      process.env.BACKEND_PORT = "18071";
+      const config = require('./config-file');
+      config.writeConfig({CLAUDE_SMART_READ_ONLY:true}).then(
+        () => console.log(JSON.stringify({saved:true})),
+        error => console.log(JSON.stringify({saved:false,message:error.message})),
+      );
+    """,
+    )
+    assert not result["saved"]
+    assert "change its destination" in result["message"]
+    assert "local-key" not in result["message"]
+    assert settings.read_bytes() == original
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_clearing_managed_key_promotes_the_saved_local_pair(
+    compiled_dashboard, tmp_path, legacy
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    settings = state / ".env"
+    prefix = "CLAUDE_SMART_LOCAL" if legacy else "CLAUDE_SMART_ALTERNATE"
+    settings.write_text(
+        '# claude-smart: native learning confirmed v1\nREFLEXIO_NATIVE_CLI_MODEL=""\n'
+        'REFLEXIO_URL="https://managed.example/"\nREFLEXIO_API_KEY="managed-key"\n'
+        f'{prefix}_URL="http://localhost:08071/"\n{prefix}_API_KEY="local-key"\n'
+    )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      process.env.BACKEND_PORT = "18071";
+      const config = require('./config-file');
+      const sources = require('./data-source');
+      (async () => {
+        await config.writeConfig({REFLEXIO_API_KEY:''});
+        const values = await sources.dataSources();
+        const selected = await sources.selectedConnection(new Request('http://localhost/'));
+        console.log(JSON.stringify({values,selected}));
+      })();
+    """,
+    )
+    assert result["values"]["managed"] == {
+        "url": "https://managed.example/",
+        "apiKey": "",
+    }
+    assert result["selected"] == {
+        "source": "local",
+        "url": "http://localhost:8071",
+        "apiKey": "local-key",
+    }
+    assert "managed-key" not in settings.read_text()
+
+
 @pytest.mark.parametrize(
     ("url", "key"),
     [

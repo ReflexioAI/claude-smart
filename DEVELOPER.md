@@ -113,6 +113,8 @@ pass the endpoint to retain with Setup's `--url` option. In Configure, enter
 the legacy endpoint to use its saved key, or re-enter the active endpoint's
 key to confirm that you want to keep it. Unrelated saves leave both entries
 available for that choice.
+Saving a blank key for the active managed endpoint returns the runtime to the
+saved local connection if one exists, and erases the managed credential.
 
 Keep the settings file private when rolling back. Older releases can use the
 current active pair, and their dashboard needs the fallback pair re-entered
