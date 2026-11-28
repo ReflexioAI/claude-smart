@@ -1992,6 +1992,11 @@ async function runServiceWithProgress(pluginRoot, scriptName, subcommand, envOve
       });
       child.once("exit", (code) => {
         clearTimeout(timeout);
+        if (code === 78 && scriptName === "backend-service.sh" && subcommand === "preflight") {
+          process.stderr.write(
+            "CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled backend, or select an existing standalone endpoint in Setup.\n",
+          );
+        }
         if (!terminatingOnSignal) resolve(code === 0);
       });
     });
@@ -3040,8 +3045,7 @@ async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = fa
       if (pending.root && startup !== pending.id && pending.predecessorStopped !== true) {
         if (!existsSync(join(pending.root, "scripts", "backend-service.sh")))
           throw new Error("The previous shared service runtime is unavailable; resolve shutdown before retrying setup");
-        if (existsSync(join(target, "guide-native-launcher")) &&
-            !(await runServiceWithProgress(target, "backend-service.sh", "preflight"))) {
+        if (!(await runServiceWithProgress(target, "backend-service.sh", "preflight"))) {
           if (replaceUnready) {
             // The predecessor has not been stopped. Restore its selection
             // before discarding the failed cutover, so interruption here
@@ -3052,7 +3056,7 @@ async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = fa
           }
           throw new Error(
             "The prepared backend failed preflight. The previous services were left in place. " +
-            "Rerun setup to prepare another runtime."
+            "See ~/.claude-smart/backend.log for details, then rerun setup."
           );
         }
         await stopServicesForInstall(pending.root, pending.status);
@@ -3529,34 +3533,36 @@ async function startAndReportServices(
   } else if (autostartDisabled("CLAUDE_SMART_BACKEND_AUTOSTART")) {
     report("Backend autostart is disabled (CLAUDE_SMART_BACKEND_AUTOSTART=0).\n");
   } else {
-    // A same-root backend can be healthy but still use the previous payload's
-    // bind address or extraction bridge. Preparation succeeded before this
-    // point; restart only owned services to apply the installed configuration.
-    if (restart && !(await runServiceWithProgress(pluginRoot, "backend-service.sh", "preflight"))) {
-      report("Backend preflight refused; existing services were not changed. Repair the saved learning settings or plugin bundle, then retry.\n");
-      return { ready: false, summary };
-    }
-    process.stdout.write(`\nStarting local Reflexio at ${localBackendUrl()}…\n`);
-    if (restart) await runServiceWithProgress(pluginRoot, "backend-service.sh", "stop");
-    await runServiceWithProgress(pluginRoot, "backend-service.sh", "start");
-    const url = localBackendUrl();
-    backendReady = false;
-    if (await waitForHttp(`${url}health`, 5, ({ status }) => status === 200)) {
-      const status = backendServiceStatus(pluginRoot);
-      if (status.startsWith("running on")) {
-        backendReady = true;
-        report(`Backend healthy at ${url}.\n`);
+    // Recovery can finish a previously started generation without admitting
+    // a new launch. A requested restart still needs preflight before stopping it.
+    const alreadyServing = !restart && backendServiceStatus(pluginRoot).startsWith("running on");
+    if (!alreadyServing && !(await runServiceWithProgress(pluginRoot, "backend-service.sh", "preflight"))) {
+      report("Backend preflight refused; existing services were not changed. See ~/.claude-smart/backend.log for details.\n");
+      if (restart) return { ready: false, summary };
+      backendReady = false;
+    } else {
+      process.stdout.write(`\nStarting local Reflexio at ${localBackendUrl()}…\n`);
+      if (restart) await runServiceWithProgress(pluginRoot, "backend-service.sh", "stop");
+      await runServiceWithProgress(pluginRoot, "backend-service.sh", "start");
+      const url = localBackendUrl();
+      backendReady = false;
+      if (await waitForHttp(`${url}health`, 5, ({ status }) => status === 200)) {
+        const status = backendServiceStatus(pluginRoot);
+        if (status.startsWith("running on")) {
+          backendReady = true;
+          report(`Backend healthy at ${url}.\n`);
+        } else {
+          report(
+            `Something answers ${url}health, but it is not a claude-smart backend this ` +
+              `install can use (backend-service.sh status: ${status || "unknown"}).\n`,
+          );
+        }
       } else {
         report(
-          `Something answers ${url}health, but it is not a claude-smart backend this ` +
-            `install can use (backend-service.sh status: ${status || "unknown"}).\n`,
+          `Backend is still starting (log: ${join(CLAUDE_SMART_STATE_DIR, "backend.log")}); ` +
+            "it is started again at the next session start if needed.\n",
         );
       }
-    } else {
-      report(
-        `Backend is still starting (log: ${join(CLAUDE_SMART_STATE_DIR, "backend.log")}); ` +
-          "it is started again at the next session start if needed.\n",
-      );
     }
   }
   if (autostartDisabled("CLAUDE_SMART_DASHBOARD_AUTOSTART")) {

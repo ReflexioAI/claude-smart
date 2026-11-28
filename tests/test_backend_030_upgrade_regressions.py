@@ -216,6 +216,120 @@ def _run_selected_command(
     )
 
 
+@pytest.mark.parametrize(
+    ("exported", "saved", "exit_code"),
+    [
+        ("2", "", 78),
+        (None, 'export CLAUDE_SMART_BACKEND_WORKERS="2" # workers\n', 78),
+        (None, "CLAUDE_SMART_BACKEND_WORKERS=1 # default\n", 0),
+        (None, "CLAUDE_SMART_BACKEND_WORKERS=2\nCLAUDE_SMART_BACKEND_WORKERS=1\n", 78),
+        (None, "CLAUDE_SMART_BACKEND_WORKERS\nCLAUDE_SMART_BACKEND_WORKERS=2\n", 78),
+        (None, "CLAUDE_SMART_BACKEND_WORKERS=\nCLAUDE_SMART_BACKEND_WORKERS=2\n", 0),
+        ("1", "CLAUDE_SMART_BACKEND_WORKERS=2\n", 0),
+        ("", "CLAUDE_SMART_BACKEND_WORKERS=2\n", 0),
+    ],
+)
+@pytest.mark.parametrize("override_env_file", [False, True])
+def test_worker_preflight_reads_dotenv_with_old_assignment_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    override_env_file: bool,
+    exported: str | None,
+    saved: str,
+    exit_code: int,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setting = "CLAUDE_SMART_BACKEND_WORKERS"
+    if exported is None:
+        monkeypatch.delenv(setting, raising=False)
+    else:
+        monkeypatch.setenv(setting, exported)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(saved)
+    main = runpy.run_path(str(RUNNER))["main"]
+    if override_env_file:
+        default = tmp_path / "unrelated.env"
+        default.write_text(
+            "CLAUDE_SMART_BACKEND_WORKERS=invalid\n" if exit_code == 0 else ""
+        )
+        monkeypatch.setitem(main.__globals__, "CLAUDE_SMART_ENV_PATH", default)
+        monkeypatch.setenv("REFLEXIO_ENV_FILE", str(dotenv))
+    else:
+        monkeypatch.setitem(main.__globals__, "CLAUDE_SMART_ENV_PATH", dotenv)
+        monkeypatch.delenv("REFLEXIO_ENV_FILE", raising=False)
+    for check in (
+        "prepare_native_sdk_environment",
+        "check_openclaw_configuration",
+        "prepare_embedded_backend",
+    ):
+        monkeypatch.setitem(main.__globals__, check, lambda: None)
+    monkeypatch.setattr(
+        sys, "argv", ["runner", "--check-learning-model", "--embedded-backend"]
+    )
+
+    assert main() == exit_code
+    assert (setting in capsys.readouterr().out) is bool(exit_code)
+    assert dotenv.read_text() == saved
+
+
+@requires_vendor
+@pytest.mark.parametrize(
+    ("mode", "exit_code", "message"),
+    [
+        ("launch", 1, "No generation provider available"),
+        ("preflight", 3, "No generation provider available"),
+        ("missing_sdk", 3, "The bundled Reflexio SDK lacks the embedded backend."),
+    ],
+)
+def test_embedded_launcher_checks_readiness_before_starting_services(
+    tmp_path: Path, mode: str, exit_code: int, message: str
+):
+    env = _env(tmp_path)
+    env["REFLEXIO_NATIVE_CLI_MODEL"] = ""
+    env["REFLEXIO_DEFAULT_ORG_ID"] = "obsolete-inherited-org"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            "-c",
+            """import os
+import runpy
+import sys
+from reflexio.cli import run_services
+from reflexio.server.llm import model_defaults
+
+mode = sys.argv[2]
+if mode == "missing_sdk":
+    del run_services.start_embedded_backend
+
+def reject():
+    assert "REFLEXIO_DEFAULT_ORG_ID" not in os.environ
+    raise RuntimeError("No generation provider available")
+
+model_defaults.validate_llm_availability = reject
+main = runpy.run_path(sys.argv[1])["main"]
+if mode == "launch":
+    sys.argv = ["runner", "--claude-smart-backend=1", "--embedded-backend",
+                "--", "services", "start", "--only", "backend"]
+else:
+    sys.argv = ["runner", "--check-learning-model", "--embedded-backend"]
+raise SystemExit(main())
+""",
+            str(RUNNER),
+            mode,
+        ],
+        env=env,
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == exit_code, result.stderr
+    assert message in (result.stderr if mode == "launch" else result.stdout)
+    assert not _config_file(tmp_path).exists()
+
+
 @pytest.mark.parametrize("source", ["process", "file"])
 def test_backend_refuses_retired_model_before_sdk_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str

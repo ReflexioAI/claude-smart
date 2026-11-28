@@ -3067,6 +3067,42 @@ def test_node_install_survives_an_invalid_service_port(tmp_path: Path) -> None:
     assert "Backend is still starting" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("url", "expected_retirement"),
+    [
+        ("http://localhost:8071/", True),
+        ("http://localhost:18071/", False),
+    ],
+)
+def test_retired_worker_override_allows_an_external_local_backend(
+    tmp_path: Path, url: str, expected_retirement: bool
+) -> None:
+    plugin = _seed_backend_service_test_plugin(tmp_path, port=8071)
+    _write_fake_plugin_python(
+        plugin,
+        "#!/bin/sh\n"
+        'case "$1" in *backend-python-runner.py)\n'
+        '  echo "CLAUDE_SMART_BACKEND_WORKERS has been retired"; exit 78 ;;\n'
+        "esac\nexit 0\n",
+    )
+    env = _isolated_env(tmp_path)
+    env.update(REFLEXIO_URL=url, BACKEND_PORT="8071")
+    result = subprocess.run(
+        ["bash", str(plugin / "scripts/backend-service.sh"), "preflight"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    if expected_retirement:
+        assert result.returncode == 78
+        assert "CLAUDE_SMART_BACKEND_WORKERS has been retired" in result.stderr
+        assert "existing services were not changed" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+
+
 def test_legacy_key_only_managed_env_migrates_with_the_managed_url(
     tmp_path: Path,
 ) -> None:
@@ -5990,7 +6026,7 @@ def test_prepared_backend_only_setup_can_repair_the_vendored_package(
         'case "$*" in\n'
         f'  "-I "*vendor/reflexio/pyproject.toml) exit {int(not vendor_matches)} ;;\n'
         "  *vendor/reflexio/pyproject.toml) exit 1 ;;\n"
-        '  *backend-python-runner.py*" --check-learning-model") exit 0 ;;\n'
+        '  *backend-python-runner.py*" --check-learning-model --embedded-backend") exit 0 ;;\n'
         '  *backend-python-runner.py*) touch "$HOME/backend-started" ;;\n'
         "esac\n"
         "exit 0\n",

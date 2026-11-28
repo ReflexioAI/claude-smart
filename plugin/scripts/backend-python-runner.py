@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import os
+import re
 import runpy
 import sqlite3
 import sys
 from importlib.util import find_spec
 from pathlib import Path
 
+from claude_smart.env_config import (
+    CLAUDE_SMART_ENV_PATH,
+    RETIRED_BACKEND_WORKERS_ENV,
+)
 from claude_smart.native_selection import (
     LearningSelectionError,
     admit_native_learning_target,
@@ -21,6 +26,34 @@ LEGACY_DB_FILENAME = "reflexio.db"
 ORG_ID = "claude-smart"
 LEGACY_ORG_ENV = "REFLEXIO_DEFAULT_ORG_ID"
 LEGACY_MODEL_ENV = "CLAUDE_SMART_CLI_MODEL"
+
+RETIRED_WORKERS_MESSAGE = (
+    "CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled "
+    "backend, or keep multiple workers with standalone Reflexio and select "
+    "its endpoint in Setup."
+)
+
+
+def has_retired_worker_override() -> bool:
+    value = os.environ.get(RETIRED_BACKEND_WORKERS_ENV)
+    if value is None:
+        from dotenv.main import DotEnv
+
+        # Old plugin loads used the first saved assignment. Use dotenv syntax
+        # for comments and quotes while retaining that order for migration.
+        source = os.environ.get("REFLEXIO_ENV_FILE", "")
+        env_path = Path(source).expanduser() if source else CLAUDE_SMART_ENV_PATH
+        dotenv = DotEnv(env_path, encoding="utf-8-sig", interpolate=False)
+        value = next(
+            (
+                value
+                for key, value in dotenv.parse()
+                if key == RETIRED_BACKEND_WORKERS_ENV and value is not None
+            ),
+            None,
+        )
+    normalized = (value or "").strip()
+    return bool(normalized and not re.fullmatch(r"\+?0*1", normalized))
 
 
 def normalize_inherited_org_selector() -> bool:
@@ -247,6 +280,32 @@ def pin_legacy_sqlite_db_path(
         ) from None
 
 
+def prepare_embedded_backend():
+    """Check the bundled SDK and generation admission before replacing services."""
+    from reflexio.cli.env_loader import (
+        block_implicit_dotenv_walkup,
+        load_local_launch_env,
+    )
+
+    normalize_inherited_org_selector()
+    block_implicit_dotenv_walkup()
+    try:
+        from reflexio.cli.run_services import start_embedded_backend
+    except ImportError:
+        raise LearningSelectionError(
+            "The bundled Reflexio SDK lacks the embedded backend. Repair the bundle before starting it."
+        ) from None
+
+    from reflexio.server.llm.model_defaults import validate_llm_availability
+
+    try:
+        load_local_launch_env(provision=False)
+        validate_llm_availability()
+    except (RuntimeError, ValueError) as exc:
+        raise LearningSelectionError(str(exc)) from None
+    return start_embedded_backend
+
+
 def main() -> int:
     """Mirror claude-smart metadata into env and delegate to Reflexio CLI.
 
@@ -259,10 +318,18 @@ def main() -> int:
         int: Exit status. Returns ``2`` when required argument separators or
             Reflexio CLI arguments are missing.
     """
-    if sys.argv[1:] == ["--check-learning-model"]:
+    if sys.argv[1:] in (
+        ["--check-learning-model"],
+        ["--check-learning-model", "--embedded-backend"],
+    ):
+        if "--embedded-backend" in sys.argv[1:] and has_retired_worker_override():
+            print(RETIRED_WORKERS_MESSAGE)
+            return 78
         try:
             prepare_native_sdk_environment()
             check_openclaw_configuration()
+            if "--embedded-backend" in sys.argv[1:]:
+                prepare_embedded_backend()
         except LearningSelectionError as exc:
             print(exc)
             return 3
@@ -277,6 +344,7 @@ def main() -> int:
     reflexio_args = sys.argv[separator + 1 :]
     if not reflexio_args:
         return 2
+    embedded_backend = "--embedded-backend" in metadata_args
 
     for arg in metadata_args:
         if not arg.startswith("--claude-smart-") or "=" not in arg:
@@ -304,10 +372,23 @@ def main() -> int:
         selected = parse_only_flag(options.only, {"backend", "docs"})
         if "backend" in selected:
             prepare_native_sdk_environment()
-            pin_legacy_sqlite_db_path(
-                resolve_ports(options, DEFAULT_OSS_PORTS)["backend"],
-                options.backend_host,
-            )
+            launch_embedded = None
+            if embedded_backend:
+                if has_retired_worker_override():
+                    print(RETIRED_WORKERS_MESSAGE, file=sys.stderr)
+                    return 78
+                try:
+                    launch_embedded = prepare_embedded_backend()
+                except LearningSelectionError as exc:
+                    print(exc, file=sys.stderr)
+                    return 1
+            port = resolve_ports(options, DEFAULT_OSS_PORTS)["backend"]
+            pin_legacy_sqlite_db_path(port, options.backend_host)
+            if launch_embedded is not None:
+                launch_embedded(host=options.backend_host, port=port)
+                return 0
+    if embedded_backend:
+        return 2
     sys.argv = ["reflexio.cli", *reflexio_args]
     runpy.run_module("reflexio.cli", run_name="__main__")
     return 0

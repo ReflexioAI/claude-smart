@@ -121,6 +121,52 @@ current active pair, and their dashboard needs the fallback pair re-entered
 under the old fields for its role. The fallback URL and key remain together in
 the saved settings.
 
+The bundled Claude Smart backend serves its bound SQLite database through
+one supervised application. For users who set `CLAUDE_SMART_BACKEND_WORKERS`
+above one, the bundled preflight preserves the existing service and asks
+them to choose how to run it. Remove the retired setting to use the bundled
+backend.
+
+For multiple workers, first verify that the settings address is already bound
+to the Claude Smart SQLite database. Use the same exported Reflexio home for
+verification and launch. It defaults to `$HOME` for the bundled backend.
+If you started the bundled backend with a custom exported `REFLEXIO_LOG_DIR`,
+set that same value here. From the standalone Reflexio installation's Python
+environment, run:
+
+```sh
+export REFLEXIO_ENV_FILE="$HOME/.claude-smart/.env"
+export REFLEXIO_LOG_DIR="${REFLEXIO_LOG_DIR:-$HOME}"
+python -c 'import os; from pathlib import Path; from reflexio.local_instance import configured_local_org_id; raise SystemExit(configured_local_org_id(address=Path(os.environ["REFLEXIO_ENV_FILE"])) != "claude-smart")'
+```
+
+If this check fails because an older install has no binding, remove the retired
+worker setting and start the current bundled backend once during a maintenance
+window. Its startup pins the existing database and records the binding. Repeat
+the check before switching.
+
+Once the binding verifies, save `CLAUDE_SMART_BACKEND_AUTOSTART=0` in
+`~/.claude-smart/.env` and clear or disable any exported overrides in your
+coding hosts and shells. Verify that the bundled backend stays stopped before
+launching standalone Reflexio. Keep autostart disabled until Setup saves the
+standalone endpoint so both processes cannot open the same database.
+
+If you use native learning, verify the intended CLI executable. Put it on
+the standalone process's `PATH` or set `CLAUDE_SMART_CLI_PATH` to its absolute
+path. A guided runtime's launcher receipt is specific to that runtime.
+
+Run standalone Reflexio on a different loopback port. Use a directory without
+a `.env` file so the explicit settings path is selected, including when
+`~/.claude-smart` is a symlink.
+
+```sh
+reflexio services start --only backend --backend-port 18071 --no-reload --workers 2
+```
+
+Select that explicit local URL in Setup. If the standalone endpoint requires
+an API key, save its key for that endpoint in Configure. The CLI uses the
+existing SQLite binding at that settings-file address.
+
 Backend and dashboard services are shared across sessions and coding hosts.
 Session completion publishes its tail and releases session state; it does not
 stop shared services or background learning. OpenCode disposal follows the same

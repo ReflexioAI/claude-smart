@@ -611,17 +611,18 @@ prepare_backend_launch_environment() {
 # their vendored package here before validating it.
 preflight_bundled_reflexio_runtime() {
   preflight_failure="$VENDOR_PREFLIGHT_FAILURE"
+  preflight_exit=1
   model_preflight_failure=0
   ensure_vendored_reflexio_active || return 1
   prepare_backend_import_context
   verify_bundled_reflexio_import "$backend_python" "$backend_pythonpath" "$VENDORED_REFLEXIO_FOR_PYTHON" || return 1
-  if selection_error=$(prepare_backend_launch_environment && PYTHONPATH="$backend_pythonpath" "$backend_python" "$HERE/backend-python-runner.py" --check-learning-model 2>/dev/null); then
+  if selection_error=$(prepare_backend_launch_environment && PYTHONPATH="$backend_pythonpath" "$backend_python" "$HERE/backend-python-runner.py" --check-learning-model --embedded-backend 2>/dev/null); then
     return 0
   else
-    if [ "$?" -eq 3 ]; then
-      preflight_failure="$selection_error"
-      model_preflight_failure=1
-    fi
+    case "$?" in
+      78) preflight_failure="$selection_error"; preflight_exit=78 ;;
+      3) preflight_failure="$selection_error"; model_preflight_failure=1 ;;
+    esac
     return 1
   fi
 }
@@ -865,12 +866,14 @@ case "$CMD" in
       exit 0
     fi
     if ! preflight_bundled_reflexio_runtime; then
+      claude_smart_append_capped_log "$LOG_FILE" "$LOG_MAX_BYTES" \
+        "[claude-smart] backend: $preflight_failure; existing services were not changed"
       echo "claude-smart backend preflight failed ($preflight_failure);" \
         "existing services were not changed" >&2
       if [ "$preflight_failure" = "$VENDOR_PREFLIGHT_FAILURE" ]; then
         echo "Run npx claude-smart $VENDOR_REPAIR_ACTION to repair the bundled runtime." >&2
       fi
-      exit 1
+      exit "$preflight_exit"
     fi
     exit 0
     ;;
@@ -981,14 +984,6 @@ case "$CMD" in
     # (nohup; no process groups). backend-log-runner.sh owns stdout/stderr
     # capture so process output cannot grow backend.log past its cap.
     #
-    # --workers: reflexio defaults to 2 (zero-downtime worker recycling
-    # for server deployments). For a single-user Claude Code plugin
-    # that's pure overhead: ~1.1 GB extra RSS, periodic 5–10 s spawn
-    # hiccups during worker rotation, and SQLite can't accept concurrent
-    # writers anyway. Default to 1 here; opt in to N via
-    # CLAUDE_SMART_BACKEND_WORKERS for power users running concurrent
-    # Claude Code sessions or wanting zero-downtime recycling.
-    workers="${CLAUDE_SMART_BACKEND_WORKERS:-1}"
     # Sets backend_python / backend_pythonpath for the spawn below. Already run
     # by the preflight above; repeated here so the spawn does not depend on a
     # side effect of an earlier, reorderable step.
@@ -997,7 +992,7 @@ case "$CMD" in
     # setsid/python os.setsid make this pid the new process group leader;
     # sampling immediately can race and capture the caller's pgid instead.
     # On Windows, claude_smart_kill_tree translates the MSYS pid to WINPID.
-    set -- services start --only backend --no-reload --workers "$workers" \
+    set -- services start --only backend \
       --backend-host "${CLAUDE_SMART_BACKEND_HOST:-127.0.0.1}"
     # The runner streams the backend's own output into "$LOG_FILE" through the
     # capped appender. Its own fds are closed by claude_smart_spawn_detached so
@@ -1008,6 +1003,7 @@ case "$CMD" in
       PYTHONPATH="$backend_pythonpath" \
       "$backend_python" "$HERE/backend-python-runner.py" \
       --claude-smart-backend=1 \
+      --embedded-backend \
       "--claude-smart-plugin-root=$PLUGIN_ROOT_CANONICAL" \
       "--claude-smart-version=$PLUGIN_VERSION" \
       "--claude-smart-reflexio-vendor-root=$VENDORED_REFLEXIO_FOR_PYTHON" \

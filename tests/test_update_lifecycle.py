@@ -2066,7 +2066,13 @@ def test_guided_uninstall_keeps_standalone_codex_home(tmp_path, recorded):
 @pytest.mark.skipif(os.name == "nt", reason="uses POSIX SIGKILL")
 @pytest.mark.parametrize(
     ("installed", "unready_operation"),
-    [(False, None), (True, None), (True, "setup"), (True, "uninstall")],
+    [
+        (False, None),
+        (True, None),
+        (True, "setup"),
+        (True, "setup-without-native-receipt"),
+        (True, "uninstall"),
+    ],
 )
 def test_retry_starts_selected_runtime_before_preparing_replacement(
     tmp_path, installed, unready_operation
@@ -2133,13 +2139,17 @@ fs.renameSync = (source, target) => {
     os.utime(state / ".install.lock", (1, 1))
     env.pop("NODE_OPTIONS")
     if unready_operation:
-        assert (chosen / "guide-native-launcher").is_file()
+        native_receipt = chosen / "guide-native-launcher"
+        assert native_receipt.is_file()
+        if unready_operation == "setup-without-native-receipt":
+            # A bundled backend with cloud generation has no native receipt.
+            native_receipt.unlink()
         candidate_backend = chosen / "scripts/backend-service.sh"
         candidate_backend.write_bytes(
             b'#!/bin/bash\nif [ "$1" = preflight ]; then exit 71; fi\n'
             + candidate_backend.read_bytes()
         )
-        if unready_operation == "setup":
+        if unready_operation.startswith("setup"):
             _write_bootstrap_uv(uv, mode="non_lock_failure")
             failed_replacement = run()
             assert failed_replacement.returncode == 1
@@ -2183,6 +2193,47 @@ fs.renameSync = (source, target) => {
     assert [
         row["action"] for row in _calls(tmp_path) if row["root"] == str(chosen)
     ].count("start") == 2
+
+    if not installed:
+        # Recovery exposes Configure even when the backend is refused, and
+        # completes the saved startup after a healthy backend is available.
+        candidate_backend = chosen / "scripts/backend-service.sh"
+        candidate_backend.write_bytes(
+            b'#!/bin/bash\nif [ "$1" = preflight ]; then exit 78; fi\n'
+            + candidate_backend.read_bytes()
+        )
+        probe = tmp_path / "serving-runtime.cjs"
+        probe.write_text("""
+const { EventEmitter } = require("node:events");
+require("node:http").get = (_url, callback) => {
+  const request = new EventEmitter();
+  request.setTimeout = () => request;
+  process.nextTick(() => callback({
+    statusCode: 200,
+    headers: { "x-claude-smart-dashboard": "1" },
+    resume() {},
+  }));
+  return request;
+};
+""")
+        env["NODE_OPTIONS"] = f'--require "{probe}"'
+        env["CLAUDE_SMART_DASHBOARD_AUTOSTART"] = "1"
+        env["FIXTURE_RUNNING"] = "neither"
+        refused = run()
+        assert refused.returncode == 1
+        assert "uv sync failed" in refused.stderr
+        assert startup.read_text() == chosen.parent.name
+        assert any(
+            (row["root"], row["kind"], row["action"])
+            == (str(chosen), "dashboard", "start")
+            for row in _calls(tmp_path)
+        )
+
+        env["FIXTURE_RUNNING"] = "both"
+        healthy = run()
+        assert healthy.returncode == 1
+        assert "uv sync failed" in healthy.stderr
+        assert not startup.exists()
 
 
 @pytest.mark.parametrize(
