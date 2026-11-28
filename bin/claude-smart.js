@@ -3533,10 +3533,10 @@ async function startAndReportServices(
   } else if (autostartDisabled("CLAUDE_SMART_BACKEND_AUTOSTART")) {
     report("Backend autostart is disabled (CLAUDE_SMART_BACKEND_AUTOSTART=0).\n");
   } else {
-    // A same-root backend can be healthy but still use the previous payload's
-    // bind address or extraction bridge. Preparation succeeded before this
-    // point; restart only owned services to apply the installed configuration.
-    if (!(await runServiceWithProgress(pluginRoot, "backend-service.sh", "preflight"))) {
+    // Recovery can finish a previously started generation without admitting
+    // a new launch. A requested restart still needs preflight before stopping it.
+    const alreadyServing = !restart && backendServiceStatus(pluginRoot).startsWith("running on");
+    if (!alreadyServing && !(await runServiceWithProgress(pluginRoot, "backend-service.sh", "preflight"))) {
       report("Backend preflight refused; existing services were not changed. See ~/.claude-smart/backend.log for details.\n");
       return { ready: false, summary };
     }

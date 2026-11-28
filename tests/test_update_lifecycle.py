@@ -2194,6 +2194,40 @@ fs.renameSync = (source, target) => {
         row["action"] for row in _calls(tmp_path) if row["root"] == str(chosen)
     ].count("start") == 2
 
+    if not installed:
+        # A retry after the backend became healthy must finish dashboard
+        # recovery even if this shell cannot launch a new backend.
+        candidate_backend = chosen / "scripts/backend-service.sh"
+        candidate_backend.write_bytes(
+            b'#!/bin/bash\nif [ "$1" = preflight ]; then exit 78; fi\n'
+            + candidate_backend.read_bytes()
+        )
+        probe = tmp_path / "serving-runtime.cjs"
+        probe.write_text("""
+const { EventEmitter } = require("node:events");
+require("node:http").get = (_url, callback) => {
+  const request = new EventEmitter();
+  request.setTimeout = () => request;
+  process.nextTick(() => callback({
+    statusCode: 200,
+    headers: { "x-claude-smart-dashboard": "1" },
+    resume() {},
+  }));
+  return request;
+};
+""")
+        env["NODE_OPTIONS"] = f'--require "{probe}"'
+        env["CLAUDE_SMART_DASHBOARD_AUTOSTART"] = "1"
+        next_retry = run()
+        assert next_retry.returncode == 1
+        assert "uv sync failed" in next_retry.stderr
+        assert not startup.exists()
+        assert any(
+            (row["root"], row["kind"], row["action"])
+            == (str(chosen), "dashboard", "start")
+            for row in _calls(tmp_path)
+        )
+
 
 @pytest.mark.parametrize(
     "original",
