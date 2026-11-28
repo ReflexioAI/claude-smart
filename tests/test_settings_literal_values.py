@@ -49,6 +49,8 @@ def compiled_reader(tmp_path_factory) -> tuple[str, Path]:
             node,
             str(compiler),
             "plugin/dashboard/lib/config-file.ts",
+            "--rootDir",
+            "plugin",
             "--outDir",
             str(target),
             "--module",
@@ -67,7 +69,10 @@ def compiled_reader(tmp_path_factory) -> tuple[str, Path]:
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    reader = target / "config-file.js"
+    scripts = target / "scripts"
+    scripts.mkdir()
+    shutil.copy2(root / "plugin/scripts/connection-settings.js", scripts)
+    reader = target / "dashboard/lib/config-file.js"
     assert reader.is_file()
     return node, reader
 

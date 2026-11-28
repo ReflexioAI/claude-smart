@@ -24,14 +24,16 @@ function role(url) {
 function origin(value) {
   try {
     const url = new URL(value);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null;
+    // Credentials are scoped to the HTTP origin, even for an older saved
+    // URL with a query or fragment. Endpoint input validation is separate.
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return null;
     return url.origin;
   } catch {
     return null;
   }
 }
 
-function validateLocalUrl(value) {
+function validateLocalUrl(value, allowHistoricalComponents = false) {
   let parsed;
   try {
     parsed = new URL(value);
@@ -43,8 +45,7 @@ function validateLocalUrl(value) {
     !["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].includes(parsed.hostname) ||
     parsed.username ||
     parsed.password ||
-    parsed.search ||
-    parsed.hash
+    (!allowHistoricalComponents && (parsed.search || parsed.hash))
   ) {
     throw new Error(
       "Local endpoint must use an HTTP loopback address without credentials, query parameters, or a fragment",
@@ -126,7 +127,7 @@ function rotateConnections(values, active, nextUrl, defaultLocalUrl, discardActi
     : { url: active.url, apiKey: discardActiveKey ? "" : active.apiKey };
   const alternateUrl = !hasAlternate && previousRole === "managed" &&
     role(nextUrl) === previousRole && alternate.url
-    ? validateLocalUrl(alternate.url)
+    ? validateLocalUrl(alternate.url, true)
     : alternate.url;
   return {
     [ALTERNATE_URL]: alternateUrl,

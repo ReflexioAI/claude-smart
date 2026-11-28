@@ -631,3 +631,51 @@ def test_unchanged_historical_managed_url_preserves_its_key(
     assert result["REFLEXIO_URL"] == url
     assert result["REFLEXIO_API_KEY"] == "active-key"
     assert result["CLAUDE_SMART_READ_ONLY"] is True
+
+
+def test_managed_save_preserves_legacy_local_url_components(
+    compiled_dashboard, tmp_path
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    local_url = "http://localhost:18071/?legacy=yes#saved"
+    (state / ".env").write_text(
+        'REFLEXIO_URL="https://managed.example/"\nREFLEXIO_API_KEY="managed-key"\n'
+        f'CLAUDE_SMART_LOCAL_URL="{local_url}"\nCLAUDE_SMART_LOCAL_API_KEY="local-key"\n'
+    )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      const config = require('./config-file');
+      const sources = require('./data-source');
+      (async () => {
+        await config.writeConfig({CLAUDE_SMART_READ_ONLY:true});
+        console.log(JSON.stringify(await sources.dataSources()));
+      })();
+    """,
+    )
+    assert result["local"] == {"url": local_url, "apiKey": "local-key"}
+    assert result["managed"]["apiKey"] == "managed-key"
+
+
+def test_cleaning_a_legacy_url_keeps_its_same_origin_key(compiled_dashboard, tmp_path):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    (state / ".env").write_text(
+        'REFLEXIO_URL="https://managed.example/?legacy=yes#saved"\n'
+        'REFLEXIO_API_KEY="active-key"\n'
+    )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      const config = require('./config-file');
+      (async () => {
+        await config.writeConfig({REFLEXIO_URL:'https://managed.example/'});
+        console.log(JSON.stringify(await config.readConfig()));
+      })();
+    """,
+    )
+    assert result["REFLEXIO_URL"] == "https://managed.example/"
+    assert result["REFLEXIO_API_KEY"] == "active-key"
