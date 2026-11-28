@@ -131,8 +131,11 @@ For multiple workers, stop the bundled backend and run standalone Reflexio
 with the same Claude Smart settings file on a different loopback port:
 
 ```sh
-REFLEXIO_ENV_FILE="$HOME/.claude-smart/.env" reflexio services start \
-  --only backend --backend-port 18071 --no-reload --workers 2
+(
+  cd "$HOME/.claude-smart" || exit
+  REFLEXIO_ENV_FILE="$PWD/.env" reflexio services start \
+    --only backend --backend-port 18071 --no-reload --workers 2
+)
 ```
 
 Select that explicit local URL in Setup. If the standalone endpoint requires

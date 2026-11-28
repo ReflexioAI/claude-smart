@@ -3092,7 +3092,7 @@ def test_retired_worker_override_allows_an_external_local_backend(
         timeout=20,
     )
     if expected_retirement:
-        assert result.returncode != 0
+        assert result.returncode == 78
         assert "CLAUDE_SMART_BACKEND_WORKERS has been retired" in result.stderr
         assert "existing services were not changed" in result.stderr
     else:

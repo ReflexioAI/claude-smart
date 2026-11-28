@@ -1992,6 +1992,11 @@ async function runServiceWithProgress(pluginRoot, scriptName, subcommand, envOve
       });
       child.once("exit", (code) => {
         clearTimeout(timeout);
+        if (code === 78 && scriptName === "backend-service.sh" && subcommand === "preflight") {
+          process.stderr.write(
+            "CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled backend, or select an existing standalone endpoint in Setup.\n",
+          );
+        }
         if (!terminatingOnSignal) resolve(code === 0);
       });
     });

@@ -611,10 +611,12 @@ prepare_backend_launch_environment() {
 # their vendored package here before validating it.
 preflight_bundled_reflexio_runtime() {
   preflight_failure="$VENDOR_PREFLIGHT_FAILURE"
+  preflight_exit=1
   model_preflight_failure=0
   if [ -n "${CLAUDE_SMART_BACKEND_WORKERS:-}" ] \
     && ! [ "$CLAUDE_SMART_BACKEND_WORKERS" -eq 1 ] 2>/dev/null; then
     preflight_failure="CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled backend, or keep multiple workers with standalone Reflexio and select its endpoint in Setup."
+    preflight_exit=78
     return 1
   fi
   ensure_vendored_reflexio_active || return 1
@@ -875,7 +877,7 @@ case "$CMD" in
       if [ "$preflight_failure" = "$VENDOR_PREFLIGHT_FAILURE" ]; then
         echo "Run npx claude-smart $VENDOR_REPAIR_ACTION to repair the bundled runtime." >&2
       fi
-      exit 1
+      exit "$preflight_exit"
     fi
     exit 0
     ;;

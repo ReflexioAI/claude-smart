@@ -305,6 +305,21 @@ def main() -> int:
         selected = parse_only_flag(options.only, {"backend", "docs"})
         if "backend" in selected:
             prepare_native_sdk_environment()
+            if embedded_backend:
+                from reflexio.cli.env_loader import (
+                    block_implicit_dotenv_walkup,
+                    load_local_launch_env,
+                )
+
+                block_implicit_dotenv_walkup()
+                load_local_launch_env(provision=False)
+                from reflexio.server.llm.model_defaults import validate_llm_availability
+
+                try:
+                    validate_llm_availability()
+                except RuntimeError as exc:
+                    print(exc, file=sys.stderr)
+                    return 1
             port = resolve_ports(options, DEFAULT_OSS_PORTS)["backend"]
             pin_legacy_sqlite_db_path(port, options.backend_host)
             if embedded_backend:

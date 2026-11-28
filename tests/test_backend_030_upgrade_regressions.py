@@ -216,6 +216,42 @@ def _run_selected_command(
     )
 
 
+@requires_vendor
+def test_embedded_launcher_checks_generation_before_starting_services(tmp_path: Path):
+    env = _env(tmp_path)
+    env["REFLEXIO_NATIVE_CLI_MODEL"] = ""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            "-c",
+            """import runpy
+import sys
+from reflexio.server.llm import model_defaults
+
+def reject():
+    raise RuntimeError("No generation provider available")
+
+model_defaults.validate_llm_availability = reject
+main = runpy.run_path(sys.argv[1])["main"]
+sys.argv = ["runner", "--claude-smart-backend=1", "--embedded-backend",
+            "--", "services", "start", "--only", "backend"]
+raise SystemExit(main())
+""",
+            str(RUNNER),
+        ],
+        env=env,
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "No generation provider available" in result.stderr
+    assert not _config_file(tmp_path).exists()
+
+
 @pytest.mark.parametrize("source", ["process", "file"])
 def test_backend_refuses_retired_model_before_sdk_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
