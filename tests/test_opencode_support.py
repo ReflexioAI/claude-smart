@@ -1303,6 +1303,7 @@ def _write_minimal_node_package_root(package_root: Path) -> None:
     scripts.mkdir(parents=True)
     shutil.copy2(REPO_ROOT / "bin" / "claude-smart.js", bin_dir / "claude-smart.js")
     shutil.copy2(REPO_ROOT / "bin" / "install-guide.js", bin_dir / "install-guide.js")
+    shutil.copy2(REPO_ROOT / "plugin/scripts/connection-settings.js", scripts)
     (package_root / "package.json").write_text(
         json.dumps({"name": "claude-smart", "version": "0.0.0"}) + "\n"
     )
@@ -1710,6 +1711,9 @@ def test_node_opencode_install_stable_root_bootstrap_failure_leaves_config_uncha
     bin_dir.mkdir(parents=True)
     shutil.copy2(REPO_ROOT / "bin" / "claude-smart.js", bin_dir / "claude-smart.js")
     shutil.copy2(REPO_ROOT / "bin" / "install-guide.js", bin_dir / "install-guide.js")
+    scripts = package_root / "plugin/scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "plugin/scripts/connection-settings.js", scripts)
     (package_root / "package.json").write_text(
         json.dumps({"name": "claude-smart", "version": "0.0.0"}) + "\n"
     )
