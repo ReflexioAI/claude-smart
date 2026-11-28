@@ -127,10 +127,23 @@ above one, the bundled preflight preserves the existing service and asks
 them to choose how to run it. Remove the retired setting to use the bundled
 backend.
 
-For multiple workers, stop the bundled backend and run standalone Reflexio
-with the same Claude Smart settings file on a different loopback port. Run the
-command from a directory that does not contain a `.env` file so the explicit
-settings path is selected, including when `~/.claude-smart` is a symlink.
+For multiple workers, first verify that the settings address is already bound
+to the Claude Smart SQLite database. From the standalone Reflexio installation's
+Python environment, run:
+
+```sh
+python -c 'import sys; from pathlib import Path; from reflexio.local_instance import configured_local_org_id; assert configured_local_org_id(address=Path(sys.argv[1])) == "claude-smart"' "$HOME/.claude-smart/.env"
+```
+
+If this check fails because an older install has no binding, remove the retired
+worker setting and start the current bundled backend once during a maintenance
+window. Its startup pins the existing database and records the binding. Repeat
+the check before switching.
+
+Once the binding verifies, stop the bundled backend and run standalone Reflexio
+on a different loopback port. Run this from a directory without a `.env` file
+so the explicit settings path is selected, including when `~/.claude-smart`
+is a symlink.
 
 ```sh
 REFLEXIO_ENV_FILE="$HOME/.claude-smart/.env" reflexio services start \

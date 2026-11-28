@@ -3074,15 +3074,19 @@ def test_node_install_survives_an_invalid_service_port(tmp_path: Path) -> None:
         ("http://localhost:18071/", False),
     ],
 )
+@pytest.mark.parametrize("source", ["exported", "saved", "exported-over-saved"])
 def test_retired_worker_override_allows_an_external_local_backend(
-    tmp_path: Path, url: str, expected_retirement: bool
+    tmp_path: Path, url: str, expected_retirement: bool, source: str
 ) -> None:
     env = _isolated_env(tmp_path)
-    env.update(
-        REFLEXIO_URL=url,
-        BACKEND_PORT="8071",
-        CLAUDE_SMART_BACKEND_WORKERS="2",
-    )
+    env.update(REFLEXIO_URL=url, BACKEND_PORT="8071")
+    if source != "saved":
+        env["CLAUDE_SMART_BACKEND_WORKERS"] = "2"
+    if source != "exported":
+        settings = tmp_path / ".claude-smart/.env"
+        settings.parent.mkdir(exist_ok=True)
+        value = "2" if source == "saved" else "1"
+        settings.write_text(f'export CLAUDE_SMART_BACKEND_WORKERS="{value}"\n')
     result = subprocess.run(
         ["bash", str(REPO_ROOT / "plugin/scripts/backend-service.sh"), "preflight"],
         env=env,
