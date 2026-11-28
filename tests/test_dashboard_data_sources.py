@@ -197,6 +197,39 @@ def test_backend_migration_refuses_an_additional_same_role_origin(
     assert config.read_bytes() == original
 
 
+def test_dashboard_swaps_the_active_pair_without_rebinding_credentials(
+    compiled_dashboard, tmp_path
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    (state / ".env").write_text(
+        '# claude-smart: native learning confirmed v1\nREFLEXIO_NATIVE_CLI_MODEL=""\n'
+        'REFLEXIO_URL="http://localhost:18071/"\nREFLEXIO_API_KEY="local"\n'
+        'CLAUDE_SMART_ALTERNATE_URL="https://saved.example/"\n'
+        'CLAUDE_SMART_ALTERNATE_API_KEY="saved"\n'
+    )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      const config = require('./config-file');
+      const source = require('./data-source');
+      (async () => {
+        await config.writeConfig({REFLEXIO_URL: 'https://saved.example/'});
+        const remote = await source.dataSources();
+        await config.writeConfig({REFLEXIO_URL: 'http://localhost:18071/'});
+        const local = await source.dataSources();
+        console.log(JSON.stringify({remote, local}));
+      })();
+      """,
+    )
+    assert result["remote"]["defaultSource"] == "managed"
+    assert result["local"]["defaultSource"] == "local"
+    for view in (result["remote"], result["local"]):
+        assert view["managed"] == {"url": "https://saved.example/", "apiKey": "saved"}
+        assert view["local"] == {"url": "http://localhost:18071/", "apiKey": "local"}
+
+
 @pytest.mark.parametrize("active", ["local", "managed"])
 @pytest.mark.parametrize("quoted", [True, False])
 def test_selected_backend_routes_all_methods_without_crossing_credentials(
