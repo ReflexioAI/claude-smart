@@ -96,7 +96,6 @@ function migrationConnections(values, active, defaultLocalUrl) {
   const legacy = pair(values, LEGACY[otherSource]);
   if (otherSource === "local" && !legacy.url) {
     legacy.url = defaultLocalUrl;
-    legacy.apiKey = values.get(LEGACY.local[1]) || "";
   }
   connections[otherSource] = legacy;
   return connections;

@@ -577,3 +577,57 @@ def test_server_configuration_reads_and_saves_keep_connection_identity(
         assert write["method"] == "POST"
         assert write["url"].endswith("set_config")
         assert write["body"]["window_size"] == 31
+
+
+def test_url_less_legacy_key_never_becomes_a_local_credential(
+    compiled_dashboard, tmp_path
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    config = state / ".env"
+    config.write_text(
+        'REFLEXIO_URL="https://managed.example/"\nREFLEXIO_API_KEY="active-key"\n'
+        'CLAUDE_SMART_LOCAL_API_KEY="orphan-key"\n'
+    )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      const config = require('./config-file');
+      const sources = require('./data-source');
+      (async () => {
+        await config.writeConfig({CLAUDE_SMART_READ_ONLY:true});
+        console.log(JSON.stringify(await sources.dataSources()));
+      })();
+    """,
+    )
+    assert result["local"]["url"].startswith("http://localhost:")
+    assert result["local"]["apiKey"] == ""
+    assert result["managed"]["apiKey"] == "active-key"
+    assert "orphan-key" not in config.read_text()
+
+
+@pytest.mark.parametrize("suffix", ["?option=1", "#saved-fragment"])
+def test_unchanged_historical_managed_url_preserves_its_key(
+    compiled_dashboard, tmp_path, suffix
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    url = f"https://managed.example/{suffix}"
+    (state / ".env").write_text(
+        f'REFLEXIO_URL="{url}"\nREFLEXIO_API_KEY="active-key"\n'
+    )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        f"""
+      const config = require('./config-file');
+      (async () => {{
+        await config.writeConfig({{REFLEXIO_URL:{json.dumps(url)},CLAUDE_SMART_READ_ONLY:true}});
+        console.log(JSON.stringify(await config.readConfig()));
+      }})();
+    """,
+    )
+    assert result["REFLEXIO_URL"] == url
+    assert result["REFLEXIO_API_KEY"] == "active-key"
+    assert result["CLAUDE_SMART_READ_ONLY"] is True

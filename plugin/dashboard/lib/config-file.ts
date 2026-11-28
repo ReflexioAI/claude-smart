@@ -201,8 +201,8 @@ export async function writeConfig(
     apiKey: current.get("REFLEXIO_URL") ? current.get("REFLEXIO_API_KEY") || "" : "",
   };
   if (
-    (!sameOrigin(currentUrl, requestedUrl) ||
-      !current.get("REFLEXIO_URL")) &&
+    (!current.get("REFLEXIO_URL") ||
+      (currentUrl !== requestedUrl && !sameOrigin(currentUrl, requestedUrl))) &&
     !("REFLEXIO_API_KEY" in safeUpdate)
   ) {
     const source = isRemoteReflexioUrl(requestedUrl) ? "managed" : "local";
