@@ -247,6 +247,32 @@ def pin_legacy_sqlite_db_path(
         ) from None
 
 
+def prepare_embedded_backend():
+    """Check the bundled SDK and generation admission before replacing services."""
+    from reflexio.cli.env_loader import (
+        block_implicit_dotenv_walkup,
+        load_local_launch_env,
+    )
+
+    normalize_inherited_org_selector()
+    block_implicit_dotenv_walkup()
+    try:
+        from reflexio.cli.run_services import start_embedded_backend
+    except ImportError:
+        raise LearningSelectionError(
+            "The bundled Reflexio SDK lacks the embedded backend. Repair the bundle before starting it."
+        ) from None
+
+    from reflexio.server.llm.model_defaults import validate_llm_availability
+
+    try:
+        load_local_launch_env(provision=False)
+        validate_llm_availability()
+    except (RuntimeError, ValueError) as exc:
+        raise LearningSelectionError(str(exc)) from None
+    return start_embedded_backend
+
+
 def main() -> int:
     """Mirror claude-smart metadata into env and delegate to Reflexio CLI.
 
@@ -259,10 +285,15 @@ def main() -> int:
         int: Exit status. Returns ``2`` when required argument separators or
             Reflexio CLI arguments are missing.
     """
-    if sys.argv[1:] == ["--check-learning-model"]:
+    if sys.argv[1:] in (
+        ["--check-learning-model"],
+        ["--check-learning-model", "--embedded-backend"],
+    ):
         try:
             prepare_native_sdk_environment()
             check_openclaw_configuration()
+            if "--embedded-backend" in sys.argv[1:]:
+                prepare_embedded_backend()
         except LearningSelectionError as exc:
             print(exc)
             return 3
@@ -305,27 +336,17 @@ def main() -> int:
         selected = parse_only_flag(options.only, {"backend", "docs"})
         if "backend" in selected:
             prepare_native_sdk_environment()
+            launch_embedded = None
             if embedded_backend:
-                from reflexio.cli.env_loader import (
-                    block_implicit_dotenv_walkup,
-                    load_local_launch_env,
-                )
-
-                block_implicit_dotenv_walkup()
-                load_local_launch_env(provision=False)
-                from reflexio.server.llm.model_defaults import validate_llm_availability
-
                 try:
-                    validate_llm_availability()
-                except RuntimeError as exc:
+                    launch_embedded = prepare_embedded_backend()
+                except LearningSelectionError as exc:
                     print(exc, file=sys.stderr)
                     return 1
             port = resolve_ports(options, DEFAULT_OSS_PORTS)["backend"]
             pin_legacy_sqlite_db_path(port, options.backend_host)
-            if embedded_backend:
-                from reflexio.cli.run_services import start_embedded_backend
-
-                start_embedded_backend(host=options.backend_host, port=port)
+            if launch_embedded is not None:
+                launch_embedded(host=options.backend_host, port=port)
                 return 0
     if embedded_backend:
         return 2

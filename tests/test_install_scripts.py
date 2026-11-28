@@ -6022,7 +6022,7 @@ def test_prepared_backend_only_setup_can_repair_the_vendored_package(
         'case "$*" in\n'
         f'  "-I "*vendor/reflexio/pyproject.toml) exit {int(not vendor_matches)} ;;\n'
         "  *vendor/reflexio/pyproject.toml) exit 1 ;;\n"
-        '  *backend-python-runner.py*" --check-learning-model") exit 0 ;;\n'
+        '  *backend-python-runner.py*" --check-learning-model --embedded-backend") exit 0 ;;\n'
         '  *backend-python-runner.py*) touch "$HOME/backend-started" ;;\n'
         "esac\n"
         "exit 0\n",

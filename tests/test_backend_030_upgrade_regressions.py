@@ -217,28 +217,50 @@ def _run_selected_command(
 
 
 @requires_vendor
-def test_embedded_launcher_checks_generation_before_starting_services(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("mode", "exit_code", "message"),
+    [
+        ("launch", 1, "No generation provider available"),
+        ("preflight", 3, "No generation provider available"),
+        ("missing_sdk", 3, "The bundled Reflexio SDK lacks the embedded backend."),
+    ],
+)
+def test_embedded_launcher_checks_readiness_before_starting_services(
+    tmp_path: Path, mode: str, exit_code: int, message: str
+):
     env = _env(tmp_path)
     env["REFLEXIO_NATIVE_CLI_MODEL"] = ""
+    env["REFLEXIO_DEFAULT_ORG_ID"] = "obsolete-inherited-org"
     result = subprocess.run(
         [
             sys.executable,
             "-P",
             "-c",
-            """import runpy
+            """import os
+import runpy
 import sys
+from reflexio.cli import run_services
 from reflexio.server.llm import model_defaults
 
+mode = sys.argv[2]
+if mode == "missing_sdk":
+    del run_services.start_embedded_backend
+
 def reject():
+    assert "REFLEXIO_DEFAULT_ORG_ID" not in os.environ
     raise RuntimeError("No generation provider available")
 
 model_defaults.validate_llm_availability = reject
 main = runpy.run_path(sys.argv[1])["main"]
-sys.argv = ["runner", "--claude-smart-backend=1", "--embedded-backend",
-            "--", "services", "start", "--only", "backend"]
+if mode == "launch":
+    sys.argv = ["runner", "--claude-smart-backend=1", "--embedded-backend",
+                "--", "services", "start", "--only", "backend"]
+else:
+    sys.argv = ["runner", "--check-learning-model", "--embedded-backend"]
 raise SystemExit(main())
 """,
             str(RUNNER),
+            mode,
         ],
         env=env,
         cwd=tmp_path,
@@ -247,8 +269,8 @@ raise SystemExit(main())
         check=False,
         timeout=30,
     )
-    assert result.returncode == 1
-    assert "No generation provider available" in result.stderr
+    assert result.returncode == exit_code, result.stderr
+    assert message in (result.stderr if mode == "launch" else result.stdout)
     assert not _config_file(tmp_path).exists()
 
 
