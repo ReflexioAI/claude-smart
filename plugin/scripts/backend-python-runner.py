@@ -41,7 +41,9 @@ def has_retired_worker_override() -> bool:
 
         # Old plugin loads used the first saved assignment. Use dotenv syntax
         # for comments and quotes while retaining that order for migration.
-        dotenv = DotEnv(CLAUDE_SMART_ENV_PATH, encoding="utf-8-sig", interpolate=False)
+        source = os.environ.get("REFLEXIO_ENV_FILE", "")
+        env_path = Path(source).expanduser() if source else CLAUDE_SMART_ENV_PATH
+        dotenv = DotEnv(env_path, encoding="utf-8-sig", interpolate=False)
         value = next(
             (
                 value

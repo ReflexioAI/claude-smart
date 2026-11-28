@@ -229,9 +229,11 @@ def _run_selected_command(
         ("", "CLAUDE_SMART_BACKEND_WORKERS=2\n", 0),
     ],
 )
+@pytest.mark.parametrize("override_env_file", [False, True])
 def test_worker_preflight_reads_dotenv_with_old_assignment_precedence(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    override_env_file: bool,
     exported: str | None,
     saved: str,
     exit_code: int,
@@ -245,7 +247,16 @@ def test_worker_preflight_reads_dotenv_with_old_assignment_precedence(
     dotenv = tmp_path / ".env"
     dotenv.write_text(saved)
     main = runpy.run_path(str(RUNNER))["main"]
-    monkeypatch.setitem(main.__globals__, "CLAUDE_SMART_ENV_PATH", dotenv)
+    if override_env_file:
+        default = tmp_path / "unrelated.env"
+        default.write_text(
+            "CLAUDE_SMART_BACKEND_WORKERS=invalid\n" if exit_code == 0 else ""
+        )
+        monkeypatch.setitem(main.__globals__, "CLAUDE_SMART_ENV_PATH", default)
+        monkeypatch.setenv("REFLEXIO_ENV_FILE", str(dotenv))
+    else:
+        monkeypatch.setitem(main.__globals__, "CLAUDE_SMART_ENV_PATH", dotenv)
+        monkeypatch.delenv("REFLEXIO_ENV_FILE", raising=False)
     for check in (
         "prepare_native_sdk_environment",
         "check_openclaw_configuration",
