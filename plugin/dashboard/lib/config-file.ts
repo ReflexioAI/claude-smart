@@ -9,6 +9,17 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ClaudeSmartConfig } from "./types";
+import {
+  connectionKeys,
+  isRemoteReflexioUrl,
+  keyForOrigin,
+  migrationConnections,
+  sameOrigin,
+  rotateConnections,
+  snapshotConnections,
+} from "../../scripts/connection-settings.js";
+
+export { isRemoteReflexioUrl };
 
 const KNOWN_KEYS = [
   "REFLEXIO_URL",
@@ -108,25 +119,33 @@ export async function readConfig(): Promise<ClaudeSmartConfig> {
  * read on every call, so a save on the Configure page takes effect without a
  * restart instead of losing to the values this process inherited at launch.
  */
-export async function managedReflexioSettings(): Promise<{
-  url: string;
-  apiKey: string;
-}> {
+export async function dashboardConnectionSnapshot() {
   const values = new Map<string, string>();
   try {
     for (const line of (await fs.readFile(envPath(), "utf-8")).split("\n")) {
       const pair = parseLine(line);
       if (pair) values.set(pair.key, pair.value);
     }
-  } catch {
-    // No file: fall back to the environment below.
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const pick = (key: string): string =>
     values.has(key) ? (values.get(key) ?? "") : (process.env[key] ?? "");
-  return {
+  const active = {
     url: deriveFromBackendPort(pick("REFLEXIO_URL")),
     apiKey: pick("REFLEXIO_API_KEY"),
   };
+  return {
+    active,
+    connections: snapshotConnections(values, {
+      url: active.url || defaultReflexioUrl(),
+      apiKey: active.url ? active.apiKey : "",
+    }),
+  };
+}
+
+export async function managedReflexioSettings() {
+  return (await dashboardConnectionSnapshot()).active;
 }
 
 /**
@@ -177,28 +196,21 @@ export async function writeConfig(
 
   const currentUrl = current.get("REFLEXIO_URL") || defaultReflexioUrl();
   const requestedUrl = String(safeUpdate.REFLEXIO_URL || currentUrl);
-  const origin = (value: string) => {
-    try {
-      return new URL(value).origin;
-    } catch {
-      return "";
-    }
+  const active = {
+    url: currentUrl,
+    apiKey: current.get("REFLEXIO_URL") ? current.get("REFLEXIO_API_KEY") || "" : "",
   };
   if (
-    (origin(requestedUrl) !== origin(currentUrl) ||
+    (!sameOrigin(currentUrl, requestedUrl) ||
       !current.get("REFLEXIO_URL")) &&
     !("REFLEXIO_API_KEY" in safeUpdate)
   ) {
-    const prefix = isRemoteReflexioUrl(requestedUrl) ? "MANAGED" : "LOCAL";
-    const rememberedUrl = current.get(`CLAUDE_SMART_${prefix}_URL`) || "";
-    const rememberedKey =
-      origin(rememberedUrl) === origin(requestedUrl)
-        ? current.get(`CLAUDE_SMART_${prefix}_API_KEY`) || ""
-        : "";
-    if (prefix === "MANAGED" && !rememberedKey)
-      throw new Error(
-        "Changing managed endpoints requires an API key for that endpoint",
-      );
+    const source = isRemoteReflexioUrl(requestedUrl) ? "managed" : "local";
+    const saved = migrationConnections(current, active, defaultReflexioUrl());
+    const rememberedKey = keyForOrigin(saved[source], requestedUrl);
+    if (source === "managed" && !rememberedKey) {
+      throw new Error("Changing managed endpoints requires an API key for that endpoint");
+    }
     safeUpdate.REFLEXIO_API_KEY = rememberedKey;
   }
   const finalValue = (key: string): string =>
@@ -211,49 +223,25 @@ export async function writeConfig(
   if (dropUrl) {
     delete safeUpdate.REFLEXIO_URL;
   }
-  const remember = (url: string, apiKey: string) => {
-    if (!url) return;
-    const prefix = isRemoteReflexioUrl(url) ? "MANAGED" : "LOCAL";
-    safeUpdate[`CLAUDE_SMART_${prefix}_URL`] = url;
-    safeUpdate[`CLAUDE_SMART_${prefix}_API_KEY`] = apiKey;
+  const updates: Record<string, string | null> = {
+    ...Object.fromEntries(
+      Object.entries(safeUpdate).map(([key, value]) => [key, formatValue(key, value)]),
+    ),
+    ...rotateConnections(
+      current,
+      active,
+      dropUrl ? defaultReflexioUrl() : finalValue("REFLEXIO_URL"),
+      defaultReflexioUrl(),
+      "REFLEXIO_API_KEY" in update && !String(update.REFLEXIO_API_KEY || "").trim(),
+    ),
   };
-  remember(
-    current.get("REFLEXIO_URL") || "",
-    current.get("REFLEXIO_API_KEY") || "",
-  );
-  remember(
-    dropUrl ? defaultReflexioUrl() : finalValue("REFLEXIO_URL"),
-    finalValue("REFLEXIO_API_KEY"),
-  );
-  if (
-    "REFLEXIO_API_KEY" in update &&
-    !String(update.REFLEXIO_API_KEY || "").trim() &&
-    isRemoteReflexioUrl(currentUrl)
-  ) {
-    safeUpdate.CLAUDE_SMART_MANAGED_API_KEY = "";
-  }
-
-  const updates: Record<string, string | null> = Object.fromEntries(
-    Object.entries(safeUpdate).map(([key, value]) => [
-      key,
-      formatValue(key, value),
-    ]),
-  );
   if (updates.CLAUDE_SMART_CLI_TIMEOUT?.trim() === "") {
     updates.CLAUDE_SMART_CLI_TIMEOUT = null;
   }
   if (dropUrl) updates.REFLEXIO_URL = null;
   // Connection decisions above depend on these originals too. Compare them
   // under the publisher's lock so a concurrent save cannot mix endpoint keys.
-  const dependencies = new Set([
-    ...Object.keys(updates),
-    "REFLEXIO_URL",
-    "REFLEXIO_API_KEY",
-    "CLAUDE_SMART_MANAGED_URL",
-    "CLAUDE_SMART_MANAGED_API_KEY",
-    "CLAUDE_SMART_LOCAL_URL",
-    "CLAUDE_SMART_LOCAL_API_KEY",
-  ]);
+  const dependencies = new Set([...Object.keys(updates), ...connectionKeys]);
   if ("REFLEXIO_NATIVE_CLI_MODEL" in updates) {
     for (const key of ["CLAUDE_SMART_LEARNING_PROVIDER", "CLAUDE_SMART_LEARNING_MODEL", "CLAUDE_SMART_USE_LOCAL_CLI"]) {
       updates[key] = null;
@@ -268,14 +256,6 @@ export async function writeConfig(
     if (pair && dependencies.has(pair.key)) expected[pair.key].push(line);
   }
   await publishSettings({ updates, expected });
-}
-
-/** Mirror of claude_smart_reflexio_url_is_remote in plugin/scripts/_lib.sh. */
-export function isRemoteReflexioUrl(url: string): boolean {
-  if (!url) return false;
-  return !/^http:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(\/?|:.*)$/.test(
-    url,
-  );
 }
 
 function formatValue(key: string, raw: unknown): string {

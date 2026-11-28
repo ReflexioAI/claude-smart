@@ -88,8 +88,7 @@ Tunables read by the plugin at runtime. Most users don't need to touch these —
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `REFLEXIO_NATIVE_CLI_MODEL` | explicit selection required | Native generation target: `local-cli/claude-code`, `local-cli/codex`, or `local-cli/opencode`, optionally followed by `/model`. Omit the model to delegate to the selected CLI. The prepared bundled SDK validates the target. Explicit caller values, including empty opt-out, override saved settings; a save hidden by a conflicting caller refuses. The guide serializes confirmed provider/model choices into this field. |
-| `CLAUDE_SMART_LOCAL_URL`, `CLAUDE_SMART_LOCAL_API_KEY` | unset (bundled loopback endpoint, no key) | Private saved local dashboard connection. The installer and Configure page retain the previous connection when changing runtime modes. These keys are not exposed to browser clients. |
-| `CLAUDE_SMART_MANAGED_URL`, `CLAUDE_SMART_MANAGED_API_KEY` | unset (managed view unavailable) | Private saved managed dashboard connection. Allows viewing managed data while the runtime remains local. Selecting a view does not rewrite runtime settings, start services, or send cloud credentials to the local endpoint. |
+| `CLAUDE_SMART_ALTERNATE_URL`, `CLAUDE_SMART_ALTERNATE_API_KEY` | unset | Private saved connection for the other backend. Setup and Configure rotate this pair with the active `REFLEXIO_URL` and `REFLEXIO_API_KEY` on a mode switch. Each key stays with its endpoint origin. Selecting a dashboard view leaves the active runtime unchanged. |
 | `REFLEXIO_EMBEDDING_PROVIDER` | model-derived when unset | Embedding provider mode: `cloud`, `local_service`, `internal_service`, or `off`. |
 | `REFLEXIO_EMBEDDING_SERVICE_URL` | `http://127.0.0.1:$EMBEDDING_PORT` | OpenAI-compatible embedding endpoint used by `local_service` and `internal_service`. |
 | `REFLEXIO_ROW_LIMIT_INTERACTIONS` | `500` (local installer) | Existing SDK interaction-row cap, saved in `~/.claude-smart/.env`; `0` disables cap cleanup. Existing file and process overrides remain authoritative. |
@@ -105,6 +104,17 @@ Tunables read by the plugin at runtime. Most users don't need to touch these —
 | `CLAUDE_SMART_BACKEND_AUTOSTART` | `1` | Set to `0` to stop the SessionStart hook from spawning the reflexio backend on `localhost:8071`. |
 | `CLAUDE_SMART_DASHBOARD_AUTOSTART` | `1` | Set to `0` to stop the SessionStart hook from spawning the Next.js dashboard on `localhost:3001`. |
 | `REFLEXIO_URL` | `http://localhost:8071/` | Point the plugin at a non-local reflexio backend. |
+
+When upgrading, confirm setup before opening the new dashboard. Setup converts
+the previously saved connection for the other backend and removes the old
+role-specific rows. Configure saves can perform the same conversion. If the
+old file has a separate credentialed endpoint for the active backend as well,
+choose the endpoint to retain for that backend before confirming setup.
+
+Keep the settings file private when rolling back. Older releases can use the
+current active pair, and their dashboard needs the fallback pair re-entered
+under the old fields for its role. The fallback URL and key remain together in
+the saved settings.
 
 Backend and dashboard services are shared across sessions and coding hosts.
 Session completion publishes its tail and releases session state; it does not

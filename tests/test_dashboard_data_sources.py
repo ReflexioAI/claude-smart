@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_env_bootstrap import owner_python as owner_python
+from tests.test_env_bootstrap import owner_python as owner_python  # noqa: PLC0414 — shared pytest fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,7 +26,7 @@ def compiled_dashboard(tmp_path_factory, owner_python):
     assert node and compiler.is_file(), (
         "npm ci is required for dashboard contract tests"
     )
-    result = subprocess.run(  # noqa: S603 — repository-controlled test command.
+    result = subprocess.run(
         [
             node,
             str(compiler),
@@ -47,11 +47,20 @@ def compiled_dashboard(tmp_path_factory, owner_python):
         cwd=ROOT,
         text=True,
         capture_output=True,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    shutil.copy2(ROOT / "plugin/scripts/connection-settings.js", target)
+    # The test emits the dashboard libraries into one directory.
+    config = target / "config-file.js"
+    config.write_text(
+        config.read_text().replace(
+            "../../scripts/connection-settings.js", "./connection-settings.js"
+        )
+    )
     # Transpile the actual Next route; framework response behavior is the only stub.
     route = ROOT / "plugin/dashboard/app/api/reflexio/[...path]/route.ts"
-    result = subprocess.run(  # noqa: S603 — repository-controlled test command.
+    result = subprocess.run(
         [
             node,
             "-e",
@@ -81,15 +90,111 @@ def run_module(compiled, home, script):
     env["HOME"] = str(home)
     node = shutil.which("node")
     assert node is not None
-    result = subprocess.run(  # noqa: S603 — repository-controlled test command.
+    result = subprocess.run(
         [node, "-e", script],
         cwd=compiled,
         env=env,
         text=True,
         capture_output=True,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return json.loads(result.stdout)
+
+
+def test_dashboard_backends_are_read_from_one_settings_snapshot(
+    compiled_dashboard, tmp_path
+):
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      const fs = require('node:fs/promises');
+      const snapshots = [
+        'REFLEXIO_URL=http://localhost:18071/\\nREFLEXIO_API_KEY=local\\nCLAUDE_SMART_ALTERNATE_URL=https://before.example/\\nCLAUDE_SMART_ALTERNATE_API_KEY=before\\n',
+        'REFLEXIO_URL=https://after.example/\\nREFLEXIO_API_KEY=after\\nCLAUDE_SMART_ALTERNATE_URL=http://localhost:18072/\\nCLAUDE_SMART_ALTERNATE_API_KEY=alternate\\n',
+      ];
+      let reads = 0;
+      fs.readFile = async () => snapshots[reads++];
+      const source = require('./data-source');
+      source.dataSources().then(connections => console.log(JSON.stringify({ reads, connections })));
+      """,
+    )
+    assert result == {
+        "reads": 1,
+        "connections": {
+            "defaultSource": "local",
+            "local": {"url": "http://localhost:18071/", "apiKey": "local"},
+            "managed": {"url": "https://before.example/", "apiKey": "before"},
+        },
+    }
+
+
+def test_legacy_backend_connections_are_only_used_during_confirmation(
+    compiled_dashboard, tmp_path
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    config = state / ".env"
+    config.write_text(
+        'REFLEXIO_URL="http://localhost:18071/"\nREFLEXIO_API_KEY="local"\n'
+        'CLAUDE_SMART_LOCAL_URL="http://localhost:18071/"\n'
+        'CLAUDE_SMART_LOCAL_API_KEY="local"\n'
+        'CLAUDE_SMART_MANAGED_URL="https://saved.example/"\n'
+        'CLAUDE_SMART_MANAGED_API_KEY="saved"\n'
+    )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      const config = require('./config-file');
+      const source = require('./data-source');
+      (async () => {
+        const before = await source.dataSources();
+        await config.writeConfig({CLAUDE_SMART_READ_ONLY: true});
+        const after = await source.dataSources();
+        console.log(JSON.stringify({ before, after }));
+      })();
+      """,
+    )
+    assert result["before"]["managed"] == {"url": "", "apiKey": ""}
+    assert result["after"]["managed"] == {
+        "url": "https://saved.example/",
+        "apiKey": "saved",
+    }
+    assert result["before"]["local"] == result["after"]["local"]
+    assert "CLAUDE_SMART_MANAGED_URL" not in config.read_text()
+    assert "CLAUDE_SMART_LOCAL_URL" not in config.read_text()
+
+
+def test_backend_migration_refuses_an_additional_same_role_origin(
+    compiled_dashboard, tmp_path
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    config = state / ".env"
+    config.write_text(
+        'REFLEXIO_URL="https://current.example/"\nREFLEXIO_API_KEY="current"\n'
+        'CLAUDE_SMART_MANAGED_URL="https://another.example/"\n'
+        'CLAUDE_SMART_MANAGED_API_KEY="private-fixture"\n'
+        'CLAUDE_SMART_LOCAL_URL="http://localhost:18123/"\n'
+    )
+    original = config.read_bytes()
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      const config = require('./config-file');
+      config.writeConfig({CLAUDE_SMART_READ_ONLY: true}).then(
+        () => console.log(JSON.stringify({ updated: true })),
+        error => console.log(JSON.stringify({ updated: false, message: error.message })),
+      );
+      """,
+    )
+    assert not result["updated"]
+    assert "same backend" in result["message"]
+    assert "private-fixture" not in result["message"]
+    assert config.read_bytes() == original
 
 
 @pytest.mark.parametrize("active", ["local", "managed"])
@@ -104,9 +209,16 @@ def test_selected_backend_routes_all_methods_without_crossing_credentials(
         if active == "local"
         else ("https://managed.example/", "cloud-secret")
     )
+    alternate_url, alternate_key = (
+        ("https://managed.example/", "cloud-secret")
+        if active == "local"
+        else ("http://localhost:18071/", "local-secret")
+    )
     config = state / ".env"
     config.write_text(
-        f'REFLEXIO_URL="{active_url}"\nREFLEXIO_API_KEY="{active_key}"\nCLAUDE_SMART_LOCAL_URL="http://localhost:18071/"\nCLAUDE_SMART_LOCAL_API_KEY="local-secret"\nCLAUDE_SMART_MANAGED_URL="https://managed.example/"\nCLAUDE_SMART_MANAGED_API_KEY="cloud-secret"\n'
+        f'REFLEXIO_URL="{active_url}"\nREFLEXIO_API_KEY="{active_key}"\n'
+        f'CLAUDE_SMART_ALTERNATE_URL="{alternate_url}"\n'
+        f'CLAUDE_SMART_ALTERNATE_API_KEY="{alternate_key}"\n'
     )
     if not quoted:
         config.write_text(config.read_text().replace('"', ""))
@@ -331,7 +443,7 @@ def test_remembered_local_endpoint_follows_bundled_port_only_for_defaults(
     state = tmp_path / ".claude-smart"
     state.mkdir()
     (state / ".env").write_text(
-        f'REFLEXIO_URL="https://managed.example/"\nREFLEXIO_API_KEY="cloud-secret"\nCLAUDE_SMART_LOCAL_URL="{remembered}"\nCLAUDE_SMART_LOCAL_API_KEY="local-secret"\n'
+        f'REFLEXIO_URL="https://managed.example/"\nREFLEXIO_API_KEY="cloud-secret"\nCLAUDE_SMART_ALTERNATE_URL="{remembered}"\nCLAUDE_SMART_ALTERNATE_API_KEY="local-secret"\n'
     )
     result = run_module(
         compiled_dashboard,

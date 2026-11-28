@@ -1362,6 +1362,7 @@ def _fake_claude_code_package(tmp_path: Path, smart_install: str) -> Path:
     (package_root / "bin").mkdir(parents=True)
     scripts.mkdir(parents=True)
     shutil.copy2(NODE_INSTALLER, package_root / "bin" / "claude-smart.js")
+    shutil.copy2(REPO_ROOT / "plugin/scripts/connection-settings.js", scripts)
     shutil.copy2(
         REPO_ROOT / "bin" / "install-guide.js",
         package_root / "bin" / "install-guide.js",

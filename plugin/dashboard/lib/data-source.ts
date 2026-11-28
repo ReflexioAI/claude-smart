@@ -1,11 +1,7 @@
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { createHash } from "node:crypto";
 import {
-  managedReflexioSettings,
+  dashboardConnectionSnapshot,
   isRemoteReflexioUrl,
-  parseLine,
   deriveFromBackendPort,
 } from "./config-file";
 
@@ -20,49 +16,15 @@ export function connectionIdentity(connection: {
 }
 
 export async function dataSources() {
-  const settings = await managedReflexioSettings();
-  const active = {
-    apiKey: settings.url ? settings.apiKey : "",
-    url:
-      settings.url || `http://localhost:${process.env.BACKEND_PORT || "8071"}/`,
+  const { connections } = await dashboardConnectionSnapshot();
+  return {
+    ...connections,
+    local: {
+      ...connections.local,
+      url: deriveFromBackendPort(connections.local.url) ||
+        `http://localhost:${process.env.BACKEND_PORT || "8071"}/`,
+    },
   };
-  const defaultSource: DataSource = isRemoteReflexioUrl(active.url)
-    ? "managed"
-    : "local";
-  const saved: Record<string, string> = {};
-  try {
-    const content = await fs.readFile(
-      path.join(os.homedir(), ".claude-smart", ".env"),
-      "utf8",
-    );
-    for (const line of content.split("\n")) {
-      const pair = parseLine(line);
-      const match = pair?.key.match(
-        /^CLAUDE_SMART_(LOCAL|MANAGED)_(URL|API_KEY)$/,
-      );
-      if (pair && match) saved[`${match[1]}_${match[2]}`] = pair.value;
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  const local =
-    defaultSource === "local"
-      ? active
-      : {
-          url: deriveFromBackendPort(
-            saved.LOCAL_URL ||
-              `http://localhost:${process.env.BACKEND_PORT || "8071"}/`,
-          ),
-          apiKey: saved.LOCAL_API_KEY || "",
-        };
-  const managed =
-    defaultSource === "managed"
-      ? active
-      : {
-          url: saved.MANAGED_URL || "",
-          apiKey: saved.MANAGED_API_KEY || "",
-        };
-  return { defaultSource, local, managed };
 }
 
 export async function selectedConnection(request: Request) {
