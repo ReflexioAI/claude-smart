@@ -1,5 +1,7 @@
 "use strict";
 
+const { keyForOrigin, validateLocalUrl } = require("../plugin/scripts/connection-settings.js");
+
 // Dependency-free terminal UI: this file ships in the npm package's bin directory.
 const readline = require("readline");
 const HOSTS = ["claude-code", "codex", "opencode"];
@@ -158,14 +160,6 @@ function validateManagedUrl(value) {
   return url.href;
 }
 
-function sameOrigin(first, second) {
-  try {
-    return new URL(first).origin === new URL(second).origin;
-  } catch {
-    return false;
-  }
-}
-
 async function configure(
   options,
   inventory,
@@ -233,6 +227,7 @@ async function configure(
   const config = {
     hosts,
     backend,
+    confirmActiveEndpoint: Boolean(options.url),
     readOnly: options["read-only"] ?? saved.readOnly ?? false,
     sharing: options.sharing || saved.sharing || "project",
   };
@@ -343,39 +338,13 @@ async function configure(
     // Preserve explicitly configured custom local Reflexio endpoints and cloud providers.
     const savedLocalUrl = saved.backend === "local" ? saved.url : saved.localUrl;
     config.url = options.url || savedLocalUrl || "";
-    if (config.url) {
-      let parsed;
-      try {
-        parsed = new URL(config.url);
-      } catch {
-        throw new Error("Local endpoint must be a valid URL");
-      }
-      if (
-        parsed.protocol !== "http:" ||
-        !["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].includes(parsed.hostname) ||
-        parsed.username ||
-        parsed.password ||
-        parsed.search ||
-        parsed.hash
-      ) {
-        throw new Error(
-          "Local endpoint must use an HTTP loopback address without credentials, query parameters, or a fragment",
-        );
-      }
-      // Persist the validated loopback spelling that the runtime's raw-string
-      // classifier recognizes; do not reclassify existing files when reading.
-      config.url = parsed.href;
-      // WHATWG URL drops :80. Runtime readers require an explicit port for
-      // non-root resources; preserve the entire resource, including empty
-      // query/fragment delimiters, without reinterpreting historical files.
-      const resource = parsed.href.slice(parsed.origin.length);
-      if (!parsed.port && resource !== "/")
-        config.url = `${parsed.protocol}//${parsed.hostname}:80${resource}`;
-    }
-    config.apiKey =
-      config.url && sameOrigin(config.url, savedLocalUrl)
-        ? (saved.backend === "local" ? saved.apiKey : saved.localApiKey) || ""
-        : "";
+    if (config.url) config.url = validateLocalUrl(config.url, saved.defaultLocalUrl);
+    config.apiKey = keyForOrigin(
+      { url: savedLocalUrl, apiKey: saved.backend === "local" ? saved.apiKey : saved.localApiKey },
+      config.url,
+      saved.defaultLocalUrl,
+    ) || (saved.connectionConflict
+      ? keyForOrigin(saved.connectionConflict, config.url, saved.defaultLocalUrl) : "");
   } else {
     if (options.model || options.provider)
       throw new Error(
@@ -393,11 +362,12 @@ async function configure(
     );
     config.apiKey = options["api-key-env"]
       ? process.env[options["api-key-env"]]
-      : sameOrigin(savedManagedUrl, config.url)
-        ? saved.backend === "managed"
-          ? saved.apiKey
-          : saved.managedApiKey
-        : "";
+      : keyForOrigin(
+          { url: savedManagedUrl, apiKey: saved.backend === "managed" ? saved.apiKey : saved.managedApiKey },
+          config.url,
+          saved.defaultLocalUrl,
+        ) || (saved.connectionConflict
+          ? keyForOrigin(saved.connectionConflict, config.url, saved.defaultLocalUrl) : "");
     if (!config.apiKey && interactive)
       config.apiKey = await ask("Reflexio API key (hidden)", [], { text: true, secret: true });
     if (!config.apiKey?.trim())

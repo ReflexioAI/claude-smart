@@ -19,6 +19,13 @@
 const { execSync, spawn, spawnSync } = require("child_process");
 const crypto = require("crypto");
 const {
+  activeConnection,
+  conflictingLegacyConnection,
+  isRemoteReflexioUrl,
+  rotateConnections,
+  migrationConnections,
+} = require("../plugin/scripts/connection-settings.js");
+const {
   chmodSync,
   closeSync,
   fstatSync,
@@ -390,14 +397,6 @@ function captureInstallSnapshot() {
     checked,
     legacy: checked ? null : readEnvSnapshot(LEGACY_REFLEXIO_ENV_PATH),
   };
-}
-
-// Mirrors claude_smart_reflexio_url_is_remote in plugin/scripts/_lib.sh, which
-// decides whether the runtime starts a local backend. Keep the two in sync.
-function isRemoteReflexioUrl(url) {
-  const value = String(url || "");
-  if (!value) return false;
-  return !/^http:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(\/?|:.*)$/.test(value);
 }
 
 function isLoopbackUrl(url) {
@@ -2104,19 +2103,24 @@ function savedInstallConfiguration(captured) {
       (canonical !== undefined && legacySelection && canonical !== oldTarget) ||
       (canonical === undefined && (legacySelection || legacyHostFallback) && oldEnabled &&
         (!oldProvider || oldProvider.includes("/"))));
+  const defaultLocalUrl = localBackendUrl();
+  const active = { url, apiKey };
+  const connections = migrationConnections(env, active);
   return {
     backend: env.size ? (isRemoteReflexioUrl(url) ? "managed" : "local") : null,
     url,
     apiKey,
+    defaultLocalUrl,
+    connectionConflict: conflictingLegacyConnection(env, active, defaultLocalUrl),
     provider: canonical === undefined ? (legacySelection ? oldProvider : undefined) : canonicalParts?.[1],
     nativeTarget: canonical,
     model: ambiguousNativeTarget ? "" : canonical === undefined ? oldModel : canonicalParts?.slice(2).join("/") || "",
     selectionConflict,
     retiredOpenCodeVariant: Boolean(env.get("CLAUDE_SMART_OPENCODE_VARIANT")?.trim()),
-    managedUrl: env.get("CLAUDE_SMART_MANAGED_URL") || "",
-    managedApiKey: env.get("CLAUDE_SMART_MANAGED_API_KEY") || "",
-    localUrl: env.get("CLAUDE_SMART_LOCAL_URL") || "",
-    localApiKey: env.get("CLAUDE_SMART_LOCAL_API_KEY") || "",
+    managedUrl: connections.managed.url,
+    managedApiKey: connections.managed.apiKey,
+    localUrl: connections.local.url,
+    localApiKey: connections.local.apiKey,
     cliPath: env.get("CLAUDE_SMART_CLI_PATH") || "",
     opencodePath: env.get(CLAUDE_SMART_OPENCODE_PATH_ENV),
     useLocalCli: (canonical === undefined ? oldEnabled : Boolean(canonical.trim())) ? "1" : "0",
@@ -2142,14 +2146,13 @@ function planInstallSettings(config, captured, saved) {
   if (config.retireSavedOpenCodePath) {
     values[CLAUDE_SMART_OPENCODE_PATH_ENV] = null;
   }
-  const remember = (url, apiKey) => {
-    if (!url) return;
-    const prefix = isRemoteReflexioUrl(url) ? "MANAGED" : "LOCAL";
-    values[`CLAUDE_SMART_${prefix}_URL`] = url;
-    values[`CLAUDE_SMART_${prefix}_API_KEY`] = apiKey || "";
-  };
-  remember(previous.get("REFLEXIO_URL"), previous.get("REFLEXIO_API_KEY"));
-  remember(values.REFLEXIO_URL, values.REFLEXIO_API_KEY);
+  Object.assign(values, rotateConnections(
+    previous,
+    activeConnection(previous),
+    values.REFLEXIO_URL,
+    localBackendUrl(),
+    { confirmActiveEndpoint: config.confirmActiveEndpoint },
+  ));
   if (config.backend === "local") {
     if (RETIRED_LEARNING_ENVS.some((key) => process.env[key]))
       throw new Error("Remove exported obsolete learning selectors before confirming setup.");

@@ -411,7 +411,9 @@ def test_changing_runtime_mode_keeps_connections_but_never_reuses_cloud_key_loca
         {},
     )
     text = config.read_text()
-    assert "CLAUDE_SMART_MANAGED_API_KEY=cloud-secret" in text
+    assert "CLAUDE_SMART_ALTERNATE_URL=https://managed.example/" in text
+    assert "CLAUDE_SMART_ALTERNATE_API_KEY=cloud-secret" in text
+    assert "CLAUDE_SMART_MANAGED_API_KEY" not in text
     assert "CLAUDE_SMART_LOCAL_API_KEY=cloud-secret" not in text
     assert json.loads(
         _run_config_module(

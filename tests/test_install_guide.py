@@ -1404,8 +1404,8 @@ def test_public_setup_preserves_policy_and_connection_choices(tmp_path, scenario
     elif scenario == "local-to-managed":
         assert config["REFLEXIO_URL"] == "https://www.reflexio.ai/"
         assert config["REFLEXIO_API_KEY"] == "new-managed-key"
-        assert config["CLAUDE_SMART_LOCAL_URL"] == "http://localhost:9000/prefix/"
-        assert config["CLAUDE_SMART_LOCAL_API_KEY"] == "local-key"
+        assert config["CLAUDE_SMART_ALTERNATE_URL"] == "http://localhost:9000/prefix/"
+        assert config["CLAUDE_SMART_ALTERNATE_API_KEY"] == "local-key"
     else:
         assert config["REFLEXIO_URL"] == "http://localhost:8071/"
         assert config["REFLEXIO_API_KEY"] == ""
@@ -1416,7 +1416,7 @@ def test_public_setup_preserves_policy_and_connection_choices(tmp_path, scenario
     if before_legacy is not None:
         assert legacy.read_bytes() == before_legacy
     if scenario == "managed-to-local":
-        assert config["CLAUDE_SMART_MANAGED_API_KEY"] == "managed-key"
+        assert config["CLAUDE_SMART_ALTERNATE_API_KEY"] == "managed-key"
         assert "# claude-smart: legacy-env checked" in selected.read_text().splitlines()
         assert not (selected.parent / "legacy-reflexio-env-checked").exists()
         again = subprocess.run(

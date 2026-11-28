@@ -21,6 +21,11 @@ function buildKey(root, nodeVersion = process.version) {
     }
   }
   visit(root);
+  const connectionSettings = path.join(root, "..", "scripts", "connection-settings.js");
+  if (fs.existsSync(connectionSettings)) {
+    hash.update("connection-settings.js");
+    hash.update(crypto.createHash("sha256").update(fs.readFileSync(connectionSettings)).digest());
+  }
   return hash.digest("hex");
 }
 function reusable(root, nodeVersion = process.version) {
