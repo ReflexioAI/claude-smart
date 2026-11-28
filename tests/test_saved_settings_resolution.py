@@ -94,9 +94,18 @@ def test_public_setup_keep_retains_effective_duplicate_flags(
     keys = [
         key
         for key in flags
-        if key not in {"CLAUDE_SMART_HOST", "CLAUDE_SMART_USE_LOCAL_CLI"}
+        if key
+        not in {
+            "CLAUDE_SMART_HOST",
+            "CLAUDE_SMART_USE_LOCAL_CLI",
+            "CLAUDE_SMART_OPENCODE_PATH",
+        }
     ]
     assert _reload(env, keys) == [flags[key] for key in keys]
+    # Keep an inactive saved launcher available to a future explicit setup,
+    # without exporting it as a runtime selector.
+    assert flags["CLAUDE_SMART_OPENCODE_PATH"] in target.read_text()
+    assert _reload(env, ["CLAUDE_SMART_OPENCODE_PATH"]) == []
     assert saved["CLAUDE_SMART_READ_ONLY"] == "0"  # Shared fields still take last.
     if source == "legacy":
         assert selected.read_text() == text
