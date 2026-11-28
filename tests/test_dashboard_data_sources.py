@@ -777,8 +777,9 @@ def test_migration_refuses_a_local_url_that_normalizes_into_the_bundled_alias(
 
 
 @pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("suffix", ["", "?legacy=1#saved"])
 def test_clearing_managed_key_promotes_the_saved_local_pair(
-    compiled_dashboard, tmp_path, legacy
+    compiled_dashboard, tmp_path, legacy, suffix
 ):
     state = tmp_path / ".claude-smart"
     state.mkdir()
@@ -787,7 +788,7 @@ def test_clearing_managed_key_promotes_the_saved_local_pair(
     settings.write_text(
         '# claude-smart: native learning confirmed v1\nREFLEXIO_NATIVE_CLI_MODEL=""\n'
         'REFLEXIO_URL="https://managed.example/"\nREFLEXIO_API_KEY="managed-key"\n'
-        f'{prefix}_URL="http://localhost:08071/"\n{prefix}_API_KEY="local-key"\n'
+        f'{prefix}_URL="http://localhost:08071/{suffix}"\n{prefix}_API_KEY="local-key"\n'
     )
     result = run_module(
         compiled_dashboard,
@@ -814,6 +815,67 @@ def test_clearing_managed_key_promotes_the_saved_local_pair(
         "apiKey": "local-key",
     }
     assert "managed-key" not in settings.read_text()
+
+
+def test_explicit_managed_key_clear_preserves_a_distinct_legacy_pair(
+    compiled_dashboard, tmp_path
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    settings = state / ".env"
+    settings.write_text(
+        '# claude-smart: native learning confirmed v1\nREFLEXIO_NATIVE_CLI_MODEL=""\n'
+        'REFLEXIO_URL="https://current.example/"\nREFLEXIO_API_KEY="active-key"\n'
+        'CLAUDE_SMART_MANAGED_URL="https://another.example/"\n'
+        'CLAUDE_SMART_MANAGED_API_KEY="legacy-key"\n'
+    )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      const config = require('./config-file');
+      const sources = require('./data-source');
+      (async () => {
+        await config.writeConfig({REFLEXIO_API_KEY:''});
+        console.log(JSON.stringify(await sources.dataSources()));
+      })();
+    """,
+    )
+    assert result["defaultSource"] == "local"
+    assert result["managed"] == {
+        "url": "https://another.example/",
+        "apiKey": "legacy-key",
+    }
+    assert "active-key" not in settings.read_text()
+
+
+@pytest.mark.parametrize(
+    ("saved", "expected"),
+    [
+        ('REFLEXIO_API_KEY="file-only"\n', {"url": "", "apiKey": ""}),
+        (
+            'REFLEXIO_URL="https://file.example/"\n',
+            {"url": "https://file.example/", "apiKey": ""},
+        ),
+    ],
+)
+def test_dashboard_does_not_mix_connection_fields_across_sources(
+    compiled_dashboard, tmp_path, saved, expected
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    (state / ".env").write_text(saved)
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+        process.env.REFLEXIO_URL = 'https://ambient.example/';
+        process.env.REFLEXIO_API_KEY = 'ambient-key';
+        const settings = require('./config-file');
+        (async () => console.log(JSON.stringify(await settings.managedReflexioSettings())))();
+        """,
+    )
+    assert result == expected
 
 
 @pytest.mark.parametrize("already_managed", [False, True])

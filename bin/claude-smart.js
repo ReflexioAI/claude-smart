@@ -19,6 +19,7 @@
 const { execSync, spawn, spawnSync } = require("child_process");
 const crypto = require("crypto");
 const {
+  activeConnection,
   conflictingLegacyConnection,
   isRemoteReflexioUrl,
   rotateConnections,
@@ -2147,7 +2148,7 @@ function planInstallSettings(config, captured, saved) {
   }
   Object.assign(values, rotateConnections(
     previous,
-    { url: saved.url, apiKey: saved.apiKey },
+    activeConnection(previous),
     values.REFLEXIO_URL,
     localBackendUrl(),
     { confirmActiveEndpoint: config.confirmActiveEndpoint },

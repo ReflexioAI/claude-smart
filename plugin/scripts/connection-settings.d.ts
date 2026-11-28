@@ -2,6 +2,9 @@ type Connection = { url: string; apiKey: string };
 type Source = "local" | "managed";
 
 export const connectionKeys: string[];
+export function activeConnection(
+  values: ReadonlyMap<string, string>, launchEnv?: Record<string, string | undefined>,
+): Connection;
 export function isRemoteReflexioUrl(url: string): boolean;
 export function resolveBackendUrl(url: string, defaultLocalUrl: string): string;
 export function sameOrigin(left: string, right: string, defaultLocalUrl: string): boolean;
@@ -30,3 +33,4 @@ export function migrationConnections(
 export function validateLocalUrl(
   value: string, defaultLocalUrl: string, allowHistoricalComponents?: boolean,
 ): string;
+export function restoreLocalUrl(value: string, defaultLocalUrl: string): string;

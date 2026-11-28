@@ -10,16 +10,17 @@ import os from "node:os";
 import path from "node:path";
 import type { ClaudeSmartConfig } from "./types";
 import {
+  activeConnection,
   conflictingLegacyConnection,
   connectionKeys,
   isRemoteReflexioUrl,
   keyForOrigin,
   migrationConnections,
   resolveBackendUrl,
+  restoreLocalUrl,
   sameOrigin,
   rotateConnections,
   snapshotConnections,
-  validateLocalUrl,
 } from "../../scripts/connection-settings.js";
 
 export { isRemoteReflexioUrl };
@@ -117,8 +118,8 @@ export async function readConfig(): Promise<ClaudeSmartConfig> {
 }
 
 /**
- * The Reflexio URL and key the hooks resolve: a key present in the env file
- * wins (even when empty), otherwise this process's environment. The file is
+ * The saved Reflexio connection takes precedence over the launch environment.
+ * A URL or key from one source cannot complete a pair from the other. The file is
  * read on every call, so a save on the Configure page takes effect without a
  * restart instead of losing to the values this process inherited at launch.
  */
@@ -132,12 +133,8 @@ export async function dashboardConnectionSnapshot() {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const pick = (key: string): string =>
-    values.has(key) ? (values.get(key) ?? "") : (process.env[key] ?? "");
-  const active = {
-    url: deriveFromBackendPort(pick("REFLEXIO_URL")),
-    apiKey: pick("REFLEXIO_API_KEY"),
-  };
+  const saved = activeConnection(values, process.env);
+  const active = { ...saved, url: deriveFromBackendPort(saved.url) };
   return {
     active,
     connections: snapshotConnections(values, {
@@ -192,16 +189,12 @@ export async function writeConfig(
   await fs.mkdir(path.dirname(file), { recursive: true });
 
   const defaultLocalUrl = defaultReflexioUrl();
-  const savedUrl = current.get("REFLEXIO_URL") || "";
-  const active = {
-    url: savedUrl,
-    apiKey: savedUrl ? current.get("REFLEXIO_API_KEY") || "" : "",
-  };
-  const currentUrl = savedUrl || defaultLocalUrl;
+  const active = activeConnection(current);
+  const currentUrl = active.url || defaultLocalUrl;
   const requestedUrl = String(safeUpdate.REFLEXIO_URL || currentUrl);
   const saved = migrationConnections(current, active);
   if (
-    (!savedUrl ||
+    (!active.url ||
       (currentUrl !== requestedUrl && !sameOrigin(currentUrl, requestedUrl, defaultLocalUrl))) &&
     !("REFLEXIO_API_KEY" in safeUpdate)
   ) {
@@ -225,7 +218,7 @@ export async function writeConfig(
   if (dropUrl) {
     delete safeUpdate.REFLEXIO_URL;
   } else if (returnToLocal) {
-    safeUpdate.REFLEXIO_URL = validateLocalUrl(saved.local.url, defaultLocalUrl, true);
+    safeUpdate.REFLEXIO_URL = restoreLocalUrl(saved.local.url, defaultLocalUrl);
     safeUpdate.REFLEXIO_API_KEY = saved.local.apiKey;
   }
   const providedKey = String(update.REFLEXIO_API_KEY ?? "").trim();
@@ -239,7 +232,7 @@ export async function writeConfig(
       dropUrl ? defaultLocalUrl : finalValue("REFLEXIO_URL"),
       defaultLocalUrl,
       {
-        discardActiveKey: returnToLocal || ("REFLEXIO_API_KEY" in update && !providedKey),
+        discardActiveKey: "REFLEXIO_API_KEY" in update && !providedKey,
         confirmActiveEndpoint: Boolean(update.REFLEXIO_URL && providedKey),
       },
     ),

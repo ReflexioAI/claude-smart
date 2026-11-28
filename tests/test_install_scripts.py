@@ -3086,6 +3086,26 @@ def test_legacy_key_only_managed_env_migrates_with_the_managed_url(
     )
 
 
+def test_setup_switch_does_not_save_a_url_less_key_with_an_inherited_endpoint(
+    tmp_path: Path,
+) -> None:
+    settings = tmp_path / ".claude-smart/.env"
+    settings.parent.mkdir()
+    settings.write_text('REFLEXIO_API_KEY="url-less-key"\n')
+    result = _run_public_setup(
+        tmp_path,
+        "--backend",
+        "local",
+        "--provider",
+        "claude-code",
+        env_extra={"REFLEXIO_URL": "https://ambient.example/"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    persisted = settings.read_text()
+    assert "url-less-key" not in persisted
+    assert "ambient.example" not in persisted
+
+
 def test_legacy_migration_is_retried_after_a_failed_check(tmp_path: Path) -> None:
     if os.geteuid() == 0:
         pytest.skip("root can read mode000")

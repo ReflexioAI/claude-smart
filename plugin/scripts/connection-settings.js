@@ -2,13 +2,14 @@
 
 const ALTERNATE_URL = "CLAUDE_SMART_ALTERNATE_URL";
 const ALTERNATE_KEY = "CLAUDE_SMART_ALTERNATE_API_KEY";
+const activeConnectionKeys = ["REFLEXIO_URL", "REFLEXIO_API_KEY"];
 const LEGACY = {
   local: ["CLAUDE_SMART_LOCAL_URL", "CLAUDE_SMART_LOCAL_API_KEY"],
   managed: ["CLAUDE_SMART_MANAGED_URL", "CLAUDE_SMART_MANAGED_API_KEY"],
 };
 const legacyConnectionKeys = Object.values(LEGACY).flat();
 const connectionKeys = [
-  "REFLEXIO_URL", "REFLEXIO_API_KEY", ALTERNATE_URL, ALTERNATE_KEY, ...legacyConnectionKeys,
+  ...activeConnectionKeys, ALTERNATE_URL, ALTERNATE_KEY, ...legacyConnectionKeys,
 ];
 // These spellings are also interpreted as the bundled backend by _lib.sh.
 const bundledUrls = new Set([
@@ -80,14 +81,22 @@ function sameOrigin(left, right, defaultLocalUrl) {
   return leftOrigin !== null && leftOrigin === origin(right, defaultLocalUrl);
 }
 
-function validateLocalUrl(value, defaultLocalUrl, allowHistoricalComponents = false) {
-  const validated = parseLocalUrl(value, allowHistoricalComponents);
+function keepDestination(value, validated, defaultLocalUrl) {
   if (!sameOrigin(value, validated, defaultLocalUrl)) {
     throw new Error(
       "Converting the saved local endpoint would change its destination. Use an explicit loopback URL for the intended port before migrating the saved connection.",
     );
   }
   return validated;
+}
+
+function validateLocalUrl(value, defaultLocalUrl, allowHistoricalComponents = false) {
+  return keepDestination(value, parseLocalUrl(value, allowHistoricalComponents), defaultLocalUrl);
+}
+
+function restoreLocalUrl(value, defaultLocalUrl) {
+  const endpoint = value.split(/[?#]/, 1)[0];
+  return keepDestination(value, parseLocalUrl(endpoint, false), defaultLocalUrl);
 }
 
 function keyForOrigin(connection, requestedUrl, defaultLocalUrl) {
@@ -97,6 +106,14 @@ function keyForOrigin(connection, requestedUrl, defaultLocalUrl) {
 function pair(values, [urlKey, apiKey]) {
   const url = values.get(urlKey) || "";
   return { url, apiKey: url ? values.get(apiKey) || "" : "" };
+}
+
+function activeConnection(values, launchEnv) {
+  if (!launchEnv || activeConnectionKeys.some(key => values.has(key))) {
+    return pair(values, activeConnectionKeys);
+  }
+  const url = launchEnv.REFLEXIO_URL || "";
+  return { url, apiKey: url ? launchEnv.REFLEXIO_API_KEY || "" : "" };
 }
 
 function snapshotConnections(env, active) {
@@ -134,17 +151,22 @@ function rotateConnections(
   values, active, nextUrl, defaultLocalUrl, { discardActiveKey = false, confirmActiveEndpoint = false } = {},
 ) {
   const previousRole = role(active.url);
+  const nextRole = role(nextUrl);
   const hasAlternate = values.has(ALTERNATE_URL) || values.has(ALTERNATE_KEY);
   const connections = migrationConnections(values, active);
+  let preservedConflict;
   if (!hasAlternate) {
     const conflict = conflictingLegacyConnection(values, active, defaultLocalUrl);
-    const keptLegacy = conflict && role(nextUrl) === previousRole &&
+    const keptLegacy = conflict && nextRole === previousRole &&
       sameOrigin(nextUrl, conflict.url, defaultLocalUrl);
     const keptActive = confirmActiveEndpoint && sameOrigin(nextUrl, active.url, defaultLocalUrl);
     if (conflict && !keptLegacy && !keptActive) {
-      throw new Error(
-        "Choose which saved endpoint to keep for the active backend before updating Claude Smart settings. The legacy settings contain another credentialed endpoint for the same backend.",
-      );
+      if (!discardActiveKey || nextRole === previousRole) {
+        throw new Error(
+          "Choose which saved endpoint to keep for the active backend before updating Claude Smart settings. The legacy settings contain another credentialed endpoint for the same backend.",
+        );
+      }
+      preservedConflict = conflict;
     }
   } else {
     const alternate = pair(values, [ALTERNATE_URL, ALTERNATE_KEY]);
@@ -154,11 +176,11 @@ function rotateConnections(
       );
     }
   }
-  const alternate = role(nextUrl) === previousRole
+  const alternate = preservedConflict ?? (nextRole === previousRole
     ? connections[previousRole === "local" ? "managed" : "local"]
-    : { url: active.url, apiKey: discardActiveKey ? "" : active.apiKey };
+    : { url: active.url, apiKey: discardActiveKey ? "" : active.apiKey });
   const alternateUrl = !hasAlternate && previousRole === "managed" &&
-    role(nextUrl) === previousRole && alternate.url
+    nextRole === previousRole && alternate.url
     ? validateLocalUrl(alternate.url, defaultLocalUrl, true)
     : alternate.url;
   return {
@@ -169,12 +191,14 @@ function rotateConnections(
 }
 
 module.exports = {
+  activeConnection,
   conflictingLegacyConnection,
   connectionKeys,
   isRemoteReflexioUrl,
   keyForOrigin,
   migrationConnections,
   resolveBackendUrl,
+  restoreLocalUrl,
   rotateConnections,
   sameOrigin,
   snapshotConnections,
