@@ -76,13 +76,15 @@ function parseLocalUrl(value, allowHistoricalComponents) {
     : parsed.href;
 }
 
-function sameOrigin(left, right, defaultLocalUrl) {
+function sameConnectionScope(left, right, defaultLocalUrl) {
+  // The bundled alias follows BACKEND_PORT. A literal endpoint never does.
+  if (bundledUrls.has(left) !== bundledUrls.has(right)) return false;
   const leftOrigin = origin(left, defaultLocalUrl);
   return leftOrigin !== null && leftOrigin === origin(right, defaultLocalUrl);
 }
 
 function keepDestination(value, validated, defaultLocalUrl) {
-  if (!sameOrigin(value, validated, defaultLocalUrl)) {
+  if (!sameConnectionScope(value, validated, defaultLocalUrl)) {
     throw new Error(
       "Converting the saved local endpoint would change its destination. Use an explicit loopback URL for the intended port before migrating the saved connection.",
     );
@@ -100,7 +102,7 @@ function restoreLocalUrl(value, defaultLocalUrl) {
 }
 
 function keyForOrigin(connection, requestedUrl, defaultLocalUrl) {
-  return sameOrigin(connection.url, requestedUrl, defaultLocalUrl) ? connection.apiKey : "";
+  return sameConnectionScope(connection.url, requestedUrl, defaultLocalUrl) ? connection.apiKey : "";
 }
 
 function pair(values, [urlKey, apiKey]) {
@@ -143,7 +145,7 @@ function conflictingLegacyConnection(values, active, defaultLocalUrl) {
   const activeRole = role(active.url);
   const legacy = pair(values, LEGACY[activeRole]);
   if (!legacy.apiKey || !origin(legacy.url, defaultLocalUrl) ||
-      sameOrigin(legacy.url, active.url, defaultLocalUrl)) return null;
+      sameConnectionScope(legacy.url, active.url, defaultLocalUrl)) return null;
   return legacy;
 }
 
@@ -158,8 +160,8 @@ function rotateConnections(
   if (!hasAlternate) {
     const conflict = conflictingLegacyConnection(values, active, defaultLocalUrl);
     const keptLegacy = conflict && nextRole === previousRole &&
-      sameOrigin(nextUrl, conflict.url, defaultLocalUrl);
-    const keptActive = confirmActiveEndpoint && sameOrigin(nextUrl, active.url, defaultLocalUrl);
+      sameConnectionScope(nextUrl, conflict.url, defaultLocalUrl);
+    const keptActive = confirmActiveEndpoint && sameConnectionScope(nextUrl, active.url, defaultLocalUrl);
     if (conflict && !keptLegacy && !keptActive) {
       if (!discardActiveKey || nextRole === previousRole) {
         throw new Error(
@@ -200,7 +202,7 @@ module.exports = {
   resolveBackendUrl,
   restoreLocalUrl,
   rotateConnections,
-  sameOrigin,
+  sameConnectionScope,
   snapshotConnections,
   validateLocalUrl,
 };

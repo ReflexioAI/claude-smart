@@ -723,28 +723,46 @@ def test_configure_can_choose_which_conflicting_endpoint_to_keep(
     assert "CLAUDE_SMART_MANAGED_URL" not in (state / ".env").read_text()
 
 
-def test_configure_does_not_move_a_key_from_an_explicit_port_to_the_bundled_alias(
-    compiled_dashboard, tmp_path
+@pytest.mark.parametrize(
+    ("saved_port", "requested_port", "initial_port", "effective_port"),
+    [
+        ("08071", "8071", "18071", "18071"),
+        ("08071", "8071", "8071", "18071"),
+        ("8071", "08071", "8071", "8071"),
+    ],
+)
+def test_configure_does_not_move_a_key_between_fixed_and_bundled_endpoints(
+    compiled_dashboard,
+    tmp_path,
+    saved_port,
+    requested_port,
+    initial_port,
+    effective_port,
 ):
     state = tmp_path / ".claude-smart"
     state.mkdir()
     (state / ".env").write_text(
-        'REFLEXIO_URL="http://localhost:08071/"\nREFLEXIO_API_KEY="other-port-key"\n'
+        f'REFLEXIO_URL="http://localhost:{saved_port}/"\nREFLEXIO_API_KEY="other-port-key"\n'
     )
     result = run_module(
         compiled_dashboard,
         tmp_path,
-        """
-      process.env.BACKEND_PORT = "18071";
+        f"""
+      process.env.BACKEND_PORT = {json.dumps(initial_port)};
       const config = require('./config-file');
       const sources = require('./data-source');
-      (async () => {
-        await config.writeConfig({REFLEXIO_URL:'http://localhost:8071/'});
+      (async () => {{
+        await config.writeConfig({{REFLEXIO_URL:'http://localhost:{requested_port}/'}});
+        process.env.BACKEND_PORT = "18071";
         console.log(JSON.stringify(await sources.selectedConnection(new Request('http://localhost/'))));
-      })();
+      }})();
     """,
     )
-    assert result == {"source": "local", "url": "http://localhost:18071", "apiKey": ""}
+    assert result == {
+        "source": "local",
+        "url": f"http://localhost:{effective_port}",
+        "apiKey": "",
+    }
 
 
 def test_migration_refuses_a_local_url_that_normalizes_into_the_bundled_alias(
