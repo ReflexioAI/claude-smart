@@ -98,7 +98,14 @@ function validateLocalUrl(value, defaultLocalUrl, allowHistoricalComponents = fa
 
 function restoreLocalUrl(value, defaultLocalUrl) {
   const endpoint = value.split(/[?#]/, 1)[0];
-  return keepDestination(value, parseLocalUrl(endpoint, false), defaultLocalUrl);
+  let restored = parseLocalUrl(endpoint, false);
+  if (!bundledUrls.has(value) && bundledUrls.has(restored)) {
+    // Removing historical URL components can leave a spelling that follows
+    // BACKEND_PORT. Keep its literal port using the accepted explicit spelling.
+    const fixed = new URL(restored);
+    restored = `${fixed.protocol}//${fixed.hostname}:0${fixed.port}${fixed.pathname}`;
+  }
+  return keepDestination(value, restored, defaultLocalUrl);
 }
 
 function keyForOrigin(connection, requestedUrl, defaultLocalUrl) {

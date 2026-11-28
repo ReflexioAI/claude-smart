@@ -795,9 +795,12 @@ def test_migration_refuses_a_local_url_that_normalizes_into_the_bundled_alias(
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-@pytest.mark.parametrize("suffix", ["", "?legacy=1#saved"])
+@pytest.mark.parametrize(
+    ("saved_port", "suffix"),
+    [("08071", ""), ("08071", "?legacy=1#saved"), ("8071", "?legacy=1#saved")],
+)
 def test_clearing_managed_key_promotes_the_saved_local_pair(
-    compiled_dashboard, tmp_path, legacy, suffix
+    compiled_dashboard, tmp_path, legacy, saved_port, suffix
 ):
     state = tmp_path / ".claude-smart"
     state.mkdir()
@@ -806,17 +809,18 @@ def test_clearing_managed_key_promotes_the_saved_local_pair(
     settings.write_text(
         '# claude-smart: native learning confirmed v1\nREFLEXIO_NATIVE_CLI_MODEL=""\n'
         'REFLEXIO_URL="https://managed.example/"\nREFLEXIO_API_KEY="managed-key"\n'
-        f'{prefix}_URL="http://localhost:08071/{suffix}"\n{prefix}_API_KEY="local-key"\n'
+        f'{prefix}_URL="http://localhost:{saved_port}/{suffix}"\n{prefix}_API_KEY="local-key"\n'
     )
     result = run_module(
         compiled_dashboard,
         tmp_path,
         """
-      process.env.BACKEND_PORT = "18071";
+      process.env.BACKEND_PORT = "8071";
       const config = require('./config-file');
       const sources = require('./data-source');
       (async () => {
         await config.writeConfig({REFLEXIO_API_KEY:''});
+        process.env.BACKEND_PORT = "18071";
         const values = await sources.dataSources();
         const selected = await sources.selectedConnection(new Request('http://localhost/'));
         console.log(JSON.stringify({values,selected}));
