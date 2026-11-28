@@ -121,6 +121,24 @@ current active pair, and their dashboard needs the fallback pair re-entered
 under the old fields for its role. The fallback URL and key remain together in
 the saved settings.
 
+The bundled Claude Smart backend serves its bound SQLite database through
+one supervised application. For users who set `CLAUDE_SMART_BACKEND_WORKERS`
+above one, the bundled preflight preserves the existing service and asks
+them to choose how to run it. Remove the retired setting to use the bundled
+backend.
+
+For multiple workers, stop the bundled backend and run standalone Reflexio
+with the same Claude Smart settings file on a different loopback port:
+
+```sh
+REFLEXIO_ENV_FILE="$HOME/.claude-smart/.env" reflexio services start \
+  --only backend --backend-port 18071 --no-reload --workers 2
+```
+
+Select that explicit local URL in Setup. If the standalone endpoint requires
+an API key, save its key for that endpoint in Configure. The CLI uses the
+existing SQLite binding at that settings-file address.
+
 Backend and dashboard services are shared across sessions and coding hosts.
 Session completion publishes its tail and releases session state; it does not
 stop shared services or background learning. OpenCode disposal follows the same

@@ -3067,6 +3067,38 @@ def test_node_install_survives_an_invalid_service_port(tmp_path: Path) -> None:
     assert "Backend is still starting" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("url", "expected_retirement"),
+    [
+        ("http://localhost:8071/", True),
+        ("http://localhost:18071/", False),
+    ],
+)
+def test_retired_worker_override_allows_an_external_local_backend(
+    tmp_path: Path, url: str, expected_retirement: bool
+) -> None:
+    env = _isolated_env(tmp_path)
+    env.update(
+        REFLEXIO_URL=url,
+        BACKEND_PORT="8071",
+        CLAUDE_SMART_BACKEND_WORKERS="2",
+    )
+    result = subprocess.run(
+        ["bash", str(REPO_ROOT / "plugin/scripts/backend-service.sh"), "preflight"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    if expected_retirement:
+        assert result.returncode != 0
+        assert "CLAUDE_SMART_BACKEND_WORKERS has been retired" in result.stderr
+        assert "existing services were not changed" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+
+
 def test_legacy_key_only_managed_env_migrates_with_the_managed_url(
     tmp_path: Path,
 ) -> None:

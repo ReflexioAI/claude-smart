@@ -277,6 +277,7 @@ def main() -> int:
     reflexio_args = sys.argv[separator + 1 :]
     if not reflexio_args:
         return 2
+    embedded_backend = "--embedded-backend" in metadata_args
 
     for arg in metadata_args:
         if not arg.startswith("--claude-smart-") or "=" not in arg:
@@ -304,10 +305,15 @@ def main() -> int:
         selected = parse_only_flag(options.only, {"backend", "docs"})
         if "backend" in selected:
             prepare_native_sdk_environment()
-            pin_legacy_sqlite_db_path(
-                resolve_ports(options, DEFAULT_OSS_PORTS)["backend"],
-                options.backend_host,
-            )
+            port = resolve_ports(options, DEFAULT_OSS_PORTS)["backend"]
+            pin_legacy_sqlite_db_path(port, options.backend_host)
+            if embedded_backend:
+                from reflexio.cli.run_services import start_embedded_backend
+
+                start_embedded_backend(host=options.backend_host, port=port)
+                return 0
+    if embedded_backend:
+        return 2
     sys.argv = ["reflexio.cli", *reflexio_args]
     runpy.run_module("reflexio.cli", run_name="__main__")
     return 0

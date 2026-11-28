@@ -612,6 +612,11 @@ prepare_backend_launch_environment() {
 preflight_bundled_reflexio_runtime() {
   preflight_failure="$VENDOR_PREFLIGHT_FAILURE"
   model_preflight_failure=0
+  if [ -n "${CLAUDE_SMART_BACKEND_WORKERS:-}" ] \
+    && ! [ "$CLAUDE_SMART_BACKEND_WORKERS" -eq 1 ] 2>/dev/null; then
+    preflight_failure="CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled backend, or keep multiple workers with standalone Reflexio and select its endpoint in Setup."
+    return 1
+  fi
   ensure_vendored_reflexio_active || return 1
   prepare_backend_import_context
   verify_bundled_reflexio_import "$backend_python" "$backend_pythonpath" "$VENDORED_REFLEXIO_FOR_PYTHON" || return 1
@@ -981,14 +986,6 @@ case "$CMD" in
     # (nohup; no process groups). backend-log-runner.sh owns stdout/stderr
     # capture so process output cannot grow backend.log past its cap.
     #
-    # --workers: reflexio defaults to 2 (zero-downtime worker recycling
-    # for server deployments). For a single-user Claude Code plugin
-    # that's pure overhead: ~1.1 GB extra RSS, periodic 5–10 s spawn
-    # hiccups during worker rotation, and SQLite can't accept concurrent
-    # writers anyway. Default to 1 here; opt in to N via
-    # CLAUDE_SMART_BACKEND_WORKERS for power users running concurrent
-    # Claude Code sessions or wanting zero-downtime recycling.
-    workers="${CLAUDE_SMART_BACKEND_WORKERS:-1}"
     # Sets backend_python / backend_pythonpath for the spawn below. Already run
     # by the preflight above; repeated here so the spawn does not depend on a
     # side effect of an earlier, reorderable step.
@@ -997,7 +994,7 @@ case "$CMD" in
     # setsid/python os.setsid make this pid the new process group leader;
     # sampling immediately can race and capture the caller's pgid instead.
     # On Windows, claude_smart_kill_tree translates the MSYS pid to WINPID.
-    set -- services start --only backend --no-reload --workers "$workers" \
+    set -- services start --only backend \
       --backend-host "${CLAUDE_SMART_BACKEND_HOST:-127.0.0.1}"
     # The runner streams the backend's own output into "$LOG_FILE" through the
     # capped appender. Its own fds are closed by claude_smart_spawn_detached so
@@ -1008,6 +1005,7 @@ case "$CMD" in
       PYTHONPATH="$backend_pythonpath" \
       "$backend_python" "$HERE/backend-python-runner.py" \
       --claude-smart-backend=1 \
+      --embedded-backend \
       "--claude-smart-plugin-root=$PLUGIN_ROOT_CANONICAL" \
       "--claude-smart-version=$PLUGIN_VERSION" \
       "--claude-smart-reflexio-vendor-root=$VENDORED_REFLEXIO_FOR_PYTHON" \
