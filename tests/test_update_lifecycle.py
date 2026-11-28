@@ -2195,8 +2195,8 @@ fs.renameSync = (source, target) => {
     ].count("start") == 2
 
     if not installed:
-        # A retry after the backend became healthy must finish dashboard
-        # recovery even if this shell cannot launch a new backend.
+        # Recovery exposes Configure even when the backend is refused, and
+        # completes the saved startup after a healthy backend is available.
         candidate_backend = chosen / "scripts/backend-service.sh"
         candidate_backend.write_bytes(
             b'#!/bin/bash\nif [ "$1" = preflight ]; then exit 78; fi\n'
@@ -2218,15 +2218,22 @@ require("node:http").get = (_url, callback) => {
 """)
         env["NODE_OPTIONS"] = f'--require "{probe}"'
         env["CLAUDE_SMART_DASHBOARD_AUTOSTART"] = "1"
-        next_retry = run()
-        assert next_retry.returncode == 1
-        assert "uv sync failed" in next_retry.stderr
-        assert not startup.exists()
+        env["FIXTURE_RUNNING"] = "neither"
+        refused = run()
+        assert refused.returncode == 1
+        assert "uv sync failed" in refused.stderr
+        assert startup.read_text() == chosen.parent.name
         assert any(
             (row["root"], row["kind"], row["action"])
             == (str(chosen), "dashboard", "start")
             for row in _calls(tmp_path)
         )
+
+        env["FIXTURE_RUNNING"] = "both"
+        healthy = run()
+        assert healthy.returncode == 1
+        assert "uv sync failed" in healthy.stderr
+        assert not startup.exists()
 
 
 @pytest.mark.parametrize(

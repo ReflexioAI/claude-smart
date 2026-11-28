@@ -3538,29 +3538,31 @@ async function startAndReportServices(
     const alreadyServing = !restart && backendServiceStatus(pluginRoot).startsWith("running on");
     if (!alreadyServing && !(await runServiceWithProgress(pluginRoot, "backend-service.sh", "preflight"))) {
       report("Backend preflight refused; existing services were not changed. See ~/.claude-smart/backend.log for details.\n");
-      return { ready: false, summary };
-    }
-    process.stdout.write(`\nStarting local Reflexio at ${localBackendUrl()}…\n`);
-    if (restart) await runServiceWithProgress(pluginRoot, "backend-service.sh", "stop");
-    await runServiceWithProgress(pluginRoot, "backend-service.sh", "start");
-    const url = localBackendUrl();
-    backendReady = false;
-    if (await waitForHttp(`${url}health`, 5, ({ status }) => status === 200)) {
-      const status = backendServiceStatus(pluginRoot);
-      if (status.startsWith("running on")) {
-        backendReady = true;
-        report(`Backend healthy at ${url}.\n`);
+      if (restart) return { ready: false, summary };
+      backendReady = false;
+    } else {
+      process.stdout.write(`\nStarting local Reflexio at ${localBackendUrl()}…\n`);
+      if (restart) await runServiceWithProgress(pluginRoot, "backend-service.sh", "stop");
+      await runServiceWithProgress(pluginRoot, "backend-service.sh", "start");
+      const url = localBackendUrl();
+      backendReady = false;
+      if (await waitForHttp(`${url}health`, 5, ({ status }) => status === 200)) {
+        const status = backendServiceStatus(pluginRoot);
+        if (status.startsWith("running on")) {
+          backendReady = true;
+          report(`Backend healthy at ${url}.\n`);
+        } else {
+          report(
+            `Something answers ${url}health, but it is not a claude-smart backend this ` +
+              `install can use (backend-service.sh status: ${status || "unknown"}).\n`,
+          );
+        }
       } else {
         report(
-          `Something answers ${url}health, but it is not a claude-smart backend this ` +
-            `install can use (backend-service.sh status: ${status || "unknown"}).\n`,
+          `Backend is still starting (log: ${join(CLAUDE_SMART_STATE_DIR, "backend.log")}); ` +
+            "it is started again at the next session start if needed.\n",
         );
       }
-    } else {
-      report(
-        `Backend is still starting (log: ${join(CLAUDE_SMART_STATE_DIR, "backend.log")}); ` +
-          "it is started again at the next session start if needed.\n",
-      );
     }
   }
   if (autostartDisabled("CLAUDE_SMART_DASHBOARD_AUTOSTART")) {

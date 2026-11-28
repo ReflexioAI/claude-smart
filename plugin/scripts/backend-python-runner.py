@@ -46,7 +46,7 @@ def has_retired_worker_override() -> bool:
             (
                 value
                 for key, value in dotenv.parse()
-                if key == RETIRED_BACKEND_WORKERS_ENV
+                if key == RETIRED_BACKEND_WORKERS_ENV and value is not None
             ),
             None,
         )

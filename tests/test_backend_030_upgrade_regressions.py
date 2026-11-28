@@ -223,6 +223,8 @@ def _run_selected_command(
         (None, 'export CLAUDE_SMART_BACKEND_WORKERS="2" # workers\n', 78),
         (None, "CLAUDE_SMART_BACKEND_WORKERS=1 # default\n", 0),
         (None, "CLAUDE_SMART_BACKEND_WORKERS=2\nCLAUDE_SMART_BACKEND_WORKERS=1\n", 78),
+        (None, "CLAUDE_SMART_BACKEND_WORKERS\nCLAUDE_SMART_BACKEND_WORKERS=2\n", 78),
+        (None, "CLAUDE_SMART_BACKEND_WORKERS=\nCLAUDE_SMART_BACKEND_WORKERS=2\n", 0),
         ("1", "CLAUDE_SMART_BACKEND_WORKERS=2\n", 0),
         ("", "CLAUDE_SMART_BACKEND_WORKERS=2\n", 0),
     ],
