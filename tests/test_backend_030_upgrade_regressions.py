@@ -270,6 +270,29 @@ def test_preflight_refuses_retired_opencode_selector_without_rewriting(
     assert path.read_text() == original
 
 
+def test_preflight_refuses_saved_opencode_path_followed_by_blank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / ".env"
+    original = (
+        "CLAUDE_SMART_OPENCODE_PATH=/private/provider\nCLAUDE_SMART_OPENCODE_PATH=\n"
+    )
+    path.write_text(original)
+    monkeypatch.setenv("REFLEXIO_ENV_FILE", str(path))
+    monkeypatch.setenv("REFLEXIO_NATIVE_CLI_MODEL", "local-cli/opencode")
+    monkeypatch.delenv("CLAUDE_SMART_CLI_MODEL", raising=False)
+    monkeypatch.delenv("CLAUDE_SMART_OPENCODE_PATH", raising=False)
+    prepare = runpy.run_path(str(RUNNER))["prepare_native_sdk_environment"]
+
+    with pytest.raises(
+        ValueError, match="CLAUDE_SMART_OPENCODE_PATH has been retired"
+    ) as failure:
+        prepare()
+
+    assert "/private/provider" not in str(failure.value)
+    assert path.read_text() == original
+
+
 @requires_vendor
 @requires_binding_vendor
 @pytest.mark.parametrize("pin_source", ["environment", "stored-role"])

@@ -2661,8 +2661,9 @@ function adoptSavedOpenCodePath(config, saved, withWorkerPath) {
   if (previous?.trim() && !isAbsolute(previous) && basename(previous) !== previous) {
     throw new Error("Confirm the absolute OpenCode executable path in CLAUDE_SMART_CLI_PATH before setup.");
   }
-  const lookup = () => resolveOpenCodePath(runtimeEnv().PATH, previous, true);
-  const selected = lookup() ?? withWorkerPath(lookup);
+  // Saved bridge commands ran on the backend's PATH, with private tools
+  // ahead of the caller's entries. Preserve that executable on upgrade.
+  const selected = withWorkerPath(() => resolveOpenCodePath("", previous, true));
   if (!selected || !isAbsolute(selected)) {
     throw new Error("The previous OpenCode executable is unavailable. Confirm its path in CLAUDE_SMART_CLI_PATH before setup.");
   }
@@ -2737,8 +2738,9 @@ function validateGuidedOpenCodeLearning(config, saved, withWorkerPath) {
     rmSync(cwd, { recursive: true, force: true });
   }
   const runOptions = declaredRunOptions(probe ? `${probe.stdout}\n${probe.stderr}` : "");
+  // Match the bundled SDK's native transport, even for a model without a variant.
   const nativeWire = ["--model", "--agent", "--format", "--title"].every((option) => runOptions.has(option)) &&
-    (runOptions.has("--standalone") || runOptions.has("--attach"));
+    (runOptions.has("--standalone") || (runOptions.has("--attach") && runOptions.has("--variant")));
   if (!hasVariant) {
     if (probe && !nativeWire) config.adoptedOpenCodePath = command;
     return;

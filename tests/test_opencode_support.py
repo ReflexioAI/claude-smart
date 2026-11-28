@@ -924,7 +924,47 @@ def test_public_confirmation_adopts_the_saved_opencode_executable(
     )
 
 
-@pytest.mark.parametrize("selection", ["default", "exported", "inconclusive-probe"])
+@pytest.mark.skipif(os.name == "nt", reason="POSIX backend PATH ordering")
+def test_saved_opencode_command_prefers_the_backend_path(tmp_path: Path) -> None:
+    from tests.test_install_scripts import _run_public_setup
+
+    backend_bin = tmp_path / ".local" / "bin"
+    backend_bin.mkdir(parents=True)
+    backend_executable = _fake_opencode_path(backend_bin)
+    caller_bin = tmp_path / "caller"
+    caller_bin.mkdir()
+    _fake_opencode_path(caller_bin)
+    selected = tmp_path / ".claude-smart/.env"
+    selected.parent.mkdir()
+    selected.write_text("CLAUDE_SMART_OPENCODE_PATH=opencode\n")
+
+    result = _run_public_setup(
+        tmp_path,
+        "--backend",
+        "local",
+        "--provider",
+        "opencode",
+        env_extra={
+            "PATH": os.pathsep.join(
+                [str(tmp_path / "fake-bin"), str(caller_bin), os.environ["PATH"]]
+            )
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert dotenv_values(selected)["CLAUDE_SMART_CLI_PATH"] == str(backend_executable)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "default",
+        "exported",
+        "inconclusive-probe",
+        "attach-without-variant",
+        "attach-and-variant",
+    ],
+)
 def test_setup_binds_opencode_without_a_model_variant(tmp_path: Path, selection: str):
     from tests.test_install_scripts import _run_public_setup
 
@@ -940,6 +980,11 @@ def test_setup_binds_opencode_without_a_model_variant(tmp_path: Path, selection:
         env["CLAUDE_SMART_CLI_PATH"] = str(executable)
     if selection == "inconclusive-probe":
         executable.write_text("#!/bin/sh\nexit 1\n")
+    if selection in {"attach-without-variant", "attach-and-variant"}:
+        variant = " --variant" if selection == "attach-and-variant" else ""
+        executable.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' --model --agent --format --title --attach{variant}\n"
+        )
     result = _run_public_setup(
         tmp_path,
         "--backend",
@@ -954,7 +999,7 @@ def test_setup_binds_opencode_without_a_model_variant(tmp_path: Path, selection:
     runtimes = tmp_path / ".claude-smart/guided-runtimes"
     runtime = runtimes / (runtimes / "selected").read_text().strip() / "plugin"
     receipt = runtime / "guide-native-launcher"
-    if selection == "inconclusive-probe":
+    if selection in {"inconclusive-probe", "attach-and-variant"}:
         assert not receipt.exists()
     else:
         assert json.loads(receipt.read_text()) == {

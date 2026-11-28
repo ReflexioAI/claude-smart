@@ -302,6 +302,7 @@ def admit_native_learning_target() -> NativeModelRef | None:
         old_path = "CLAUDE_SMART_OPENCODE_PATH"
         if (
             os.environ.get(old_path, "").strip()
+            or old_path in nonempty_saved
             or (sdk_saved.get(old_path) or "").strip()
         ):
             raise LearningSelectionError(
