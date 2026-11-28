@@ -3045,8 +3045,7 @@ async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = fa
       if (pending.root && startup !== pending.id && pending.predecessorStopped !== true) {
         if (!existsSync(join(pending.root, "scripts", "backend-service.sh")))
           throw new Error("The previous shared service runtime is unavailable; resolve shutdown before retrying setup");
-        if (existsSync(join(target, "guide-native-launcher")) &&
-            !(await runServiceWithProgress(target, "backend-service.sh", "preflight"))) {
+        if (!(await runServiceWithProgress(target, "backend-service.sh", "preflight"))) {
           if (replaceUnready) {
             // The predecessor has not been stopped. Restore its selection
             // before discarding the failed cutover, so interruption here
@@ -3057,7 +3056,7 @@ async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = fa
           }
           throw new Error(
             "The prepared backend failed preflight. The previous services were left in place. " +
-            "Rerun setup to prepare another runtime."
+            "See ~/.claude-smart/backend.log for details, then rerun setup."
           );
         }
         await stopServicesForInstall(pending.root, pending.status);
@@ -3538,7 +3537,7 @@ async function startAndReportServices(
     // bind address or extraction bridge. Preparation succeeded before this
     // point; restart only owned services to apply the installed configuration.
     if (!(await runServiceWithProgress(pluginRoot, "backend-service.sh", "preflight"))) {
-      report("Backend preflight refused; existing services were not changed. Repair the saved learning settings or plugin bundle, then retry.\n");
+      report("Backend preflight refused; existing services were not changed. See ~/.claude-smart/backend.log for details.\n");
       return { ready: false, summary };
     }
     process.stdout.write(`\nStarting local Reflexio at ${localBackendUrl()}…\n`);

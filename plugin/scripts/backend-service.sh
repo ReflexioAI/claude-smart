@@ -872,6 +872,8 @@ case "$CMD" in
       exit 0
     fi
     if ! preflight_bundled_reflexio_runtime; then
+      claude_smart_append_capped_log "$LOG_FILE" "$LOG_MAX_BYTES" \
+        "[claude-smart] backend: $preflight_failure; existing services were not changed"
       echo "claude-smart backend preflight failed ($preflight_failure);" \
         "existing services were not changed" >&2
       if [ "$preflight_failure" = "$VENDOR_PREFLIGHT_FAILURE" ]; then
