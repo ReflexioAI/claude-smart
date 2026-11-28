@@ -230,6 +230,32 @@ def test_dashboard_swaps_the_active_pair_without_rebinding_credentials(
         assert view["local"] == {"url": "http://localhost:18071/", "apiKey": "local"}
 
 
+def test_migration_normalizes_the_remembered_loopback_endpoint(
+    compiled_dashboard, tmp_path
+):
+    state = tmp_path / ".claude-smart"
+    state.mkdir()
+    (state / ".env").write_text(
+        'REFLEXIO_URL="https://active.example/"\nREFLEXIO_API_KEY="managed"\n'
+        'CLAUDE_SMART_LOCAL_URL="http://127.1:80/api/"\n'
+        'CLAUDE_SMART_LOCAL_API_KEY="local"\n'
+    )
+    result = run_module(
+        compiled_dashboard,
+        tmp_path,
+        """
+      const config = require('./config-file');
+      const source = require('./data-source');
+      (async () => {
+        await config.writeConfig({CLAUDE_SMART_READ_ONLY: true});
+        console.log(JSON.stringify(await source.dataSources()));
+      })();
+      """,
+    )
+    assert result["managed"] == {"url": "https://active.example/", "apiKey": "managed"}
+    assert result["local"] == {"url": "http://127.0.0.1:80/api/", "apiKey": "local"}
+
+
 @pytest.mark.parametrize("active", ["local", "managed"])
 @pytest.mark.parametrize("quoted", [True, False])
 def test_selected_backend_routes_all_methods_without_crossing_credentials(

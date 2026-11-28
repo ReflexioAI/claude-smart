@@ -22,3 +22,4 @@ export function migrationConnections(
   active: Connection,
   defaultLocalUrl: string,
 ): Connections;
+export function validateLocalUrl(value: string): string;

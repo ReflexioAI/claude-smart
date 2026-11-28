@@ -31,6 +31,36 @@ function origin(value) {
   }
 }
 
+function validateLocalUrl(value) {
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error("Local endpoint must be a valid URL");
+  }
+  if (
+    parsed.protocol !== "http:" ||
+    !["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].includes(parsed.hostname) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error(
+      "Local endpoint must use an HTTP loopback address without credentials, query parameters, or a fragment",
+    );
+  }
+  // Persist the validated loopback spelling that the runtime's raw-string
+  // classifier recognizes; do not reclassify existing files when reading.
+  // WHATWG URL drops :80. Runtime readers require an explicit port for
+  // non-root resources; preserve the entire resource, including empty
+  // query/fragment delimiters, without reinterpreting historical files.
+  const resource = parsed.href.slice(parsed.origin.length);
+  return !parsed.port && resource !== "/"
+    ? `${parsed.protocol}//${parsed.hostname}:80${resource}`
+    : parsed.href;
+}
+
 function sameOrigin(left, right) {
   const leftOrigin = origin(left);
   return leftOrigin !== null && leftOrigin === origin(right);
@@ -95,8 +125,12 @@ function rotateConnections(values, active, nextUrl, defaultLocalUrl, discardActi
   const alternate = role(nextUrl) === previousRole
     ? connections[previousRole === "local" ? "managed" : "local"]
     : { url: active.url, apiKey: discardActiveKey ? "" : active.apiKey };
+  const alternateUrl = !hasAlternate && previousRole === "managed" &&
+    role(nextUrl) === previousRole && alternate.url
+    ? validateLocalUrl(alternate.url)
+    : alternate.url;
   return {
-    [ALTERNATE_URL]: alternate.url,
+    [ALTERNATE_URL]: alternateUrl,
     [ALTERNATE_KEY]: alternate.url ? alternate.apiKey : "",
     ...Object.fromEntries(legacyConnectionKeys.map(key => [key, null])),
   };
@@ -110,4 +144,5 @@ module.exports = {
   rotateConnections,
   sameOrigin,
   snapshotConnections,
+  validateLocalUrl,
 };
