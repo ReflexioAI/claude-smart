@@ -18,7 +18,7 @@ import {
   migrationConnections,
   resolveBackendUrl,
   restoreLocalUrl,
-  sameOrigin,
+  sameConnectionScope,
   rotateConnections,
   snapshotConnections,
 } from "../../scripts/connection-settings.js";
@@ -195,7 +195,7 @@ export async function writeConfig(
   const saved = migrationConnections(current, active);
   if (
     (!active.url ||
-      (currentUrl !== requestedUrl && !sameOrigin(currentUrl, requestedUrl, defaultLocalUrl))) &&
+      (currentUrl !== requestedUrl && !sameConnectionScope(currentUrl, requestedUrl, defaultLocalUrl))) &&
     !("REFLEXIO_API_KEY" in safeUpdate)
   ) {
     const source = isRemoteReflexioUrl(requestedUrl) ? "managed" : "local";

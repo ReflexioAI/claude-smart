@@ -7,7 +7,7 @@ export function activeConnection(
 ): Connection;
 export function isRemoteReflexioUrl(url: string): boolean;
 export function resolveBackendUrl(url: string, defaultLocalUrl: string): string;
-export function sameOrigin(left: string, right: string, defaultLocalUrl: string): boolean;
+export function sameConnectionScope(left: string, right: string, defaultLocalUrl: string): boolean;
 export function keyForOrigin(
   connection: Connection, requestedUrl: string, defaultLocalUrl: string,
 ): string;
