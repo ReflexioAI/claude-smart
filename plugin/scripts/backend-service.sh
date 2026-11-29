@@ -31,6 +31,15 @@ claude_smart_prepend_astral_bins
 claude_smart_source_reflexio_env
 
 PORT="${BACKEND_PORT:-8071}"
+# Match the SDK's decimal port identity while preserving the supplied
+# spelling for existing environment and health checks.
+case "$PORT" in
+  ''|*[!0-9]*) backend_owner_port="$PORT" ;;
+  *)
+    backend_owner_port="${PORT#"${PORT%%[!0]*}"}"
+    backend_owner_port="${backend_owner_port:-0}"
+    ;;
+esac
 EMBEDDING_PORT="${EMBEDDING_PORT:-8072}"
 # Pass through to `reflexio services start/stop` so the spawned backend
 # binds to PORT instead of reflexio's library default (8081).
@@ -762,7 +771,7 @@ recorded_backend_supervisor_owns_service() {
   # The detached runner retains these arguments before Python starts and
   # throughout listener retries. Health alone cannot revoke its ownership.
   case "$cmdline " in
-    *backend-python-runner.py*--claude-smart-backend=1*--embedded-backend*" --embedded-owner-port=$PORT "*)
+    *backend-python-runner.py*--claude-smart-backend=1*--embedded-backend*" --embedded-owner-port=$backend_owner_port "*)
       return 0 ;;
     *) return 1 ;;
   esac
@@ -1005,7 +1014,7 @@ case "$CMD" in
       PYTHONPATH="$backend_pythonpath" \
       "$backend_python" "$HERE/backend-python-runner.py" \
       --claude-smart-backend=1 \
-      --embedded-backend "--embedded-owner-port=$PORT" \
+      --embedded-backend "--embedded-owner-port=$backend_owner_port" \
       "--claude-smart-plugin-root=$PLUGIN_ROOT_CANONICAL" \
       "--claude-smart-version=$PLUGIN_VERSION" \
       "--claude-smart-reflexio-vendor-root=$VENDORED_REFLEXIO_FOR_PYTHON" \

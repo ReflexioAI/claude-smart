@@ -5750,7 +5750,9 @@ def test_backend_start_waits_for_existing_service_lock_without_spawn(
             locker.wait(timeout=5)
 
 
-@pytest.mark.parametrize("scenario", ["owned", "other-port", "legacy", "explicit-stop"])
+@pytest.mark.parametrize(
+    "scenario", ["owned", "equivalent-port", "other-port", "legacy", "explicit-stop"]
+)
 def test_backend_respects_recorded_supervisor_lifetime(
     tmp_path: Path,
     scenario: str,
@@ -5804,6 +5806,9 @@ def test_backend_respects_recorded_supervisor_lifetime(
             CLAUDE_SMART_BACKEND_START_GRACE_SECONDS="1",
         )
 
+        if scenario == "equivalent-port":
+            env["BACKEND_PORT"] = f"0{port}"
+
         command = "stop" if scenario == "explicit-stop" else "start"
         result = subprocess.run(
             ["bash", str(plugin_root / "scripts" / "backend-service.sh"), command],
@@ -5815,7 +5820,7 @@ def test_backend_respects_recorded_supervisor_lifetime(
         )
 
         assert result.returncode == 0, result.stderr
-        if scenario == "owned":
+        if scenario in {"owned", "equivalent-port"}:
             log = (state_dir / "backend.log").read_text()
             assert result.stdout == ""
             assert warming.poll() is None
