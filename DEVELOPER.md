@@ -167,6 +167,14 @@ Select that explicit local URL in Setup. If the standalone endpoint requires
 an API key, save its key for that endpoint in Configure. The CLI uses the
 existing SQLite binding at that settings-file address.
 
+The recorded embedded launcher owns its port through instance preparation,
+model warmup, database recovery, and listener retries. Session hooks let it
+continue until it exits. Remove any old `CLAUDE_SMART_BACKEND_START_GRACE_SECONDS`
+assignment. If startup itself stalls outside SQLite recovery, the SDK
+supervisor stops it and a later session can start the backend. If the listener
+stalls after bind, the supervisor restarts that child. Use Setup to restart a
+launcher that is itself unresponsive.
+
 Backend and dashboard services are shared across sessions and coding hosts.
 Session completion publishes its tail and releases session state; it does not
 stop shared services or background learning. OpenCode disposal follows the same

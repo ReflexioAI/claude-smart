@@ -31,6 +31,15 @@ claude_smart_prepend_astral_bins
 claude_smart_source_reflexio_env
 
 PORT="${BACKEND_PORT:-8071}"
+# Match the SDK's decimal port identity while preserving the supplied
+# spelling for existing environment and health checks.
+case "$PORT" in
+  ''|*[!0-9]*) backend_owner_port="$PORT" ;;
+  *)
+    backend_owner_port="${PORT#"${PORT%%[!0]*}"}"
+    backend_owner_port="${backend_owner_port:-0}"
+    ;;
+esac
 EMBEDDING_PORT="${EMBEDDING_PORT:-8072}"
 # Pass through to `reflexio services start/stop` so the spawned backend
 # binds to PORT instead of reflexio's library default (8081).
@@ -754,20 +763,18 @@ backend_pid_is_legacy_same_root_shared() {
   pid_cwd_matches_current_plugin_root "$pid"
 }
 
-backend_start_grace_seconds() {
-  value="${CLAUDE_SMART_BACKEND_START_GRACE_SECONDS:-60}"
-  case "$value" in
-    ''|*[!0-9]*) printf '%s\n' "60" ;;
-    *) printf '%s\n' "$value" ;;
+recorded_backend_supervisor_owns_service() {
+  local pid cmdline
+  pid="$(recorded_backend_pid 2>/dev/null || true)"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+  cmdline="$(claude_smart_pid_command "$pid" | tr '\n' ' ' || true)"
+  # The detached runner retains these arguments before Python starts and
+  # throughout listener retries. Health alone cannot revoke its ownership.
+  case "$cmdline " in
+    *backend-python-runner.py*--claude-smart-backend=1*--embedded-backend*" --embedded-owner-port=$backend_owner_port "*)
+      return 0 ;;
+    *) return 1 ;;
   esac
-}
-
-recorded_backend_pid_in_startup_grace() {
-  recorded_backend_pid_alive || return 1
-  now="$(claude_smart_now_epoch 2>/dev/null || printf '%s\n' "0")"
-  mtime="$(claude_smart_path_mtime_epoch "$PID_FILE" 2>/dev/null || printf '%s\n' "$now")"
-  age=$((now - mtime))
-  [ "$age" -lt "$(backend_start_grace_seconds)" ]
 }
 
 kill_pid_if_directionally_owned() {
@@ -926,9 +933,9 @@ case "$CMD" in
       embedding_current_or_compatible || log_embedding_degraded
       emit_ok; exit 0
     fi
-    if recorded_backend_pid_in_startup_grace; then
+    if recorded_backend_supervisor_owns_service; then
       claude_smart_append_capped_log "$LOG_FILE" "$LOG_MAX_BYTES" \
-        "[claude-smart] backend: recorded backend process is still running but not healthy yet; skipping duplicate start"
+        "[claude-smart] backend: embedded supervisor owns the backend; skipping duplicate start"
       emit_ok; exit 0
     fi
     # Everything above only accepts an existing healthy backend; everything
@@ -954,9 +961,13 @@ case "$CMD" in
       emit_start_failure "$preflight_failure" "$model_preflight_failure"
       exit 0
     fi
+    # Preflight can overlap a retry or the backend becoming healthy.
+    if backend_current_or_compatible || recorded_backend_supervisor_owns_service; then
+      emit_ok; exit 0
+    fi
     if recorded_backend_pid_alive; then
       claude_smart_append_capped_log "$LOG_FILE" "$LOG_MAX_BYTES" \
-        "[claude-smart] backend: recorded backend process exceeded startup grace without health; restarting"
+        "[claude-smart] backend: recorded backend process has no supervisor for this port; restarting"
       kill_recorded_backend
       sleep 1
     fi
@@ -1003,7 +1014,7 @@ case "$CMD" in
       PYTHONPATH="$backend_pythonpath" \
       "$backend_python" "$HERE/backend-python-runner.py" \
       --claude-smart-backend=1 \
-      --embedded-backend \
+      --embedded-backend "--embedded-owner-port=$backend_owner_port" \
       "--claude-smart-plugin-root=$PLUGIN_ROOT_CANONICAL" \
       "--claude-smart-version=$PLUGIN_VERSION" \
       "--claude-smart-reflexio-vendor-root=$VENDORED_REFLEXIO_FOR_PYTHON" \

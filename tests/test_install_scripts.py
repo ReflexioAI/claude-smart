@@ -5750,20 +5750,46 @@ def test_backend_start_waits_for_existing_service_lock_without_spawn(
             locker.wait(timeout=5)
 
 
-def test_backend_start_honors_startup_grace_for_recorded_pid(
+@pytest.mark.parametrize(
+    "scenario", ["owned", "equivalent-port", "other-port", "legacy", "explicit-stop"]
+)
+def test_backend_respects_recorded_supervisor_lifetime(
     tmp_path: Path,
+    scenario: str,
 ) -> None:
     if os.name == "nt":
         pytest.skip("process fixture is POSIX-only")
     port = 24500 + (abs(hash(tmp_path.name)) % 1000)
     plugin_root = _seed_backend_service_test_plugin(tmp_path, port=port)
-    warming = subprocess.Popen(["/bin/sleep", "60"])
+    arguments = [
+        "backend-python-runner.py",
+        "--claude-smart-backend=1",
+        "--embedded-backend",
+    ]
+    if scenario != "legacy":
+        owner_port = port + 1 if scenario == "other-port" else port
+        arguments.append(f"--embedded-owner-port={owner_port}")
+    arguments.extend(
+        [
+            f"--claude-smart-plugin-root={plugin_root.resolve()}",
+            "--claude-smart-version=0.2.49",
+            f"--claude-smart-reflexio-vendor-root={plugin_root.resolve()}/vendor/reflexio",
+            "--",
+            "services",
+            "start",
+        ]
+    )
+    warming = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", *arguments],
+        start_new_session=True,
+    )
     try:
         state_dir = tmp_path / ".claude-smart"
         state_dir.mkdir()
-        (state_dir / f"backend.{_backend_pid_key(plugin_root)}.pid").write_text(
-            f"{warming.pid}\n"
-        )
+        pidfile = state_dir / f"backend.{_backend_pid_key(plugin_root)}.pid"
+        pidfile.write_text(f"{warming.pid}\n")
+        old = time.time() - 90
+        os.utime(pidfile, (old, old))
         _write_fake_plugin_python(
             plugin_root,
             '#!/bin/sh\nprintf "python %s\\n" "$*" >> "$HOME/python.log"\nexit 0\n',
@@ -5772,24 +5798,20 @@ def test_backend_start_honors_startup_grace_for_recorded_pid(
         bin_dir.mkdir()
         _write_executable(bin_dir / "curl", "#!/bin/sh\nexit 22\n")
         _write_executable(bin_dir / "lsof", "#!/bin/sh\nexit 0\n")
-        _write_executable(
-            bin_dir / "ps",
-            "#!/bin/sh\n"
-            'if [ "${3:-}" = "$WARMING_PID" ]; then\n'
-            '  printf "python backend-python-runner.py --claude-smart-backend=1 --claude-smart-plugin-root=%s --claude-smart-version=0.2.49 --claude-smart-reflexio-vendor-root=%s -- services start\\n" "$PWD" "$CLAUDE_SMART_REFLEXIO_VENDOR_ROOT"\n'
-            "fi\n",
-        )
         _write_executable(bin_dir / "sleep", "#!/bin/sh\nexit 0\n")
         env = _backend_service_env(
             tmp_path,
             bin_dir,
             port,
-            CLAUDE_SMART_BACKEND_START_GRACE_SECONDS="not-a-number",
-            WARMING_PID=str(warming.pid),
+            CLAUDE_SMART_BACKEND_START_GRACE_SECONDS="1",
         )
 
+        if scenario == "equivalent-port":
+            env["BACKEND_PORT"] = f"0{port}"
+
+        command = "stop" if scenario == "explicit-stop" else "start"
         result = subprocess.run(
-            ["bash", str(plugin_root / "scripts" / "backend-service.sh"), "start"],
+            ["bash", str(plugin_root / "scripts" / "backend-service.sh"), command],
             env=env,
             text=True,
             capture_output=True,
@@ -5798,16 +5820,16 @@ def test_backend_start_honors_startup_grace_for_recorded_pid(
         )
 
         assert result.returncode == 0, result.stderr
-        assert result.stdout == ""
-        assert warming.poll() is None
-        python_log = tmp_path / "python.log"
-        assert "spawned backend" not in (
-            python_log.read_text() if python_log.exists() else ""
-        )
-        assert (
-            "recorded backend process is still running but not healthy yet"
-            in (state_dir / "backend.log").read_text()
-        )
+        if scenario in {"owned", "equivalent-port"}:
+            log = (state_dir / "backend.log").read_text()
+            assert result.stdout == ""
+            assert warming.poll() is None
+            assert "embedded supervisor owns the backend" in log
+        else:
+            assert warming.wait(timeout=3) < 0
+            if scenario != "explicit-stop":
+                log = (state_dir / "backend.log").read_text()
+                assert "has no supervisor for this port; restarting" in log
     finally:
         if warming.poll() is None:
             warming.terminate()

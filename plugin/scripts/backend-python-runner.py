@@ -345,7 +345,6 @@ def main() -> int:
     if not reflexio_args:
         return 2
     embedded_backend = "--embedded-backend" in metadata_args
-
     for arg in metadata_args:
         if not arg.startswith("--claude-smart-") or "=" not in arg:
             continue
