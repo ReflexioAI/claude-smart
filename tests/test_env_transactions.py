@@ -18,7 +18,7 @@ import pytest
 from claude_smart import env_config
 
 from tests.settings_owner_cases import assert_real_settings_owner
-from tests.settings_owner_cases import locked_owner_wheel as locked_owner_wheel  # noqa: PLC0414 — register the shared pytest fixture
+from tests.settings_owner_cases import locked_owner_wheels as locked_owner_wheels  # noqa: PLC0414 — register the shared pytest fixture
 
 
 def _append_settings(path, values):
@@ -1136,9 +1136,9 @@ def test_existing_sidecar_is_read_only_and_does_not_read_legacy_again(install_fi
     ],
 )
 def test_real_settings_owner_preparation_and_publication(
-    tmp_path, case, locked_owner_wheel
+    tmp_path, case, locked_owner_wheels
 ):
-    assert_real_settings_owner(tmp_path, case, locked_owner_wheel)
+    assert_real_settings_owner(tmp_path, case, locked_owner_wheels)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX missing-UV installer process")
