@@ -330,13 +330,21 @@ def _has_saved_sonnet_pin() -> bool:
     from reflexio.config_env import StoredConfigurationError
     from reflexio.config_file import LocalConfigFile
 
-    config = reflexio_home() / "configs/config_claude-smart.json"
+    config = LocalConfigFile(reflexio_home() / "configs/config_claude-smart.json")
+    legacy_model = None
     try:
-        document = LocalConfigFile(config).read_document_for_conversion()
+        read_with_evidence = getattr(
+            config, "read_conversion_document_with_eligibility_evidence", None
+        )
+        if callable(read_with_evidence):
+            document, legacy_model = read_with_evidence()
+        else:
+            document = config.read_document_for_conversion()
     except (FileNotFoundError, StoredConfigurationError):
         return False
     roles = document.get("llm_config")
-    return isinstance(roles, dict) and "local-cli/claude-code/sonnet" in roles.values()
+    pin = "local-cli/claude-code/sonnet"
+    return legacy_model == pin or isinstance(roles, dict) and pin in roles.values()
 
 
 def main() -> int:

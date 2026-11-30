@@ -409,7 +409,9 @@ def test_preflight_refuses_saved_opencode_path_followed_by_blank(
 
 @requires_vendor
 @requires_binding_vendor
-@pytest.mark.parametrize("pin_source", ["environment", "stored-role"])
+@pytest.mark.parametrize(
+    "pin_source", ["environment", "stored-role", "prepared-eligibility"]
+)
 def test_learning_preflight_preserves_explicit_sonnet_pin(
     tmp_path: Path, pin_source: str
 ) -> None:
@@ -426,6 +428,24 @@ def test_learning_preflight_preserves_explicit_sonnet_pin(
     original = json.dumps({"llm_config": {"generation_model_name": pin}})
     if pin_source == "environment":
         env["REFLEXIO_NATIVE_CLI_MODEL"] = pin
+    elif pin_source == "prepared-eligibility":
+        if (
+            "read_conversion_document_with_eligibility_evidence"
+            not in (VENDOR / "reflexio/config_file.py").read_text()
+        ):
+            pytest.skip("requires the eligibility-aware SDK bundle")
+        original = json.dumps(
+            {
+                "_reflexio_config_file": {
+                    "version": 18,
+                    "legacy_eligibility_model": pin,
+                },
+                "storage_config": None,
+                "llm_config": {"should_run_model_name": False},
+            }
+        )
+        config.parent.mkdir(parents=True)
+        config.write_text(original)
     else:
         config.parent.mkdir(parents=True)
         config.write_text(original)
@@ -442,7 +462,7 @@ def test_learning_preflight_preserves_explicit_sonnet_pin(
         )
 
     initial = preflight()
-    if pin_source == "stored-role":
+    if pin_source != "environment":
         assert initial.returncode == 3, initial.stderr
         assert "local-cli/claude-code/sonnet" in initial.stdout
         assert config.read_text() == original
@@ -452,7 +472,7 @@ def test_learning_preflight_preserves_explicit_sonnet_pin(
     env["REFLEXIO_NATIVE_CLI_MODEL"] = pin
     repaired = preflight()
     assert repaired.returncode == 0, repaired.stderr
-    if pin_source == "stored-role":
+    if pin_source != "environment":
         assert config.read_text() == original
     else:
         assert not config.exists()
