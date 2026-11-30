@@ -3714,11 +3714,31 @@ function copyDistributionModes(source, target) {
   for (const name of readdirSync(source)) {
     const from = join(source, name);
     const entry = lstatSync(from);
-    if (entry.isSymbolicLink()) continue;
     const to = join(target, name);
+    // chmod follows links; the hash compares the copy against the source anyway.
+    if (entry.isSymbolicLink() || lstatSync(to).isSymbolicLink()) continue;
     if (entry.isDirectory()) copyDistributionModes(from, to);
     chmodSync(to, entry.mode & 0o777);
   }
+}
+
+// A copied read-only directory would otherwise block removing a staging
+// copy that was never published.
+function removeStagedDistribution(path) {
+  if (!pathEntryExists(path)) return;
+  if (process.platform !== "win32") {
+    const unlock = (directory) => {
+      chmodSync(directory, 0o700);
+      for (const name of readdirSync(directory)) {
+        const child = join(directory, name);
+        if (lstatSync(child).isDirectory()) unlock(child);
+      }
+    };
+    try {
+      unlock(path);
+    } catch {}
+  }
+  rmSync(path, { recursive: true, force: true });
 }
 
 // Published hooks can outlive node/current. Pin the complete distribution so
@@ -3774,7 +3794,7 @@ function pinHookNode(source) {
     }
     return verify();
   } finally {
-    rmSync(staging, { recursive: true, force: true });
+    removeStagedDistribution(staging);
   }
 }
 
