@@ -484,13 +484,44 @@ def _composable_legacy_row(row: str) -> bool:
 
 
 def repair_bootstrap_env(path: Path | None = None) -> list[str]:
-    """Supply missing local defaults without selecting or changing a connection.
+    """Repair bundled defaults without selecting or changing a connection.
 
     Setup owns the URL, credentials, sharing and learning choices. Dependency
     repair preserves those decisions, including explicit empties and duplicates.
     Remote URL alone means attached mode, even when its credentials need repair.
     """
     return _edit_env_file(path or CLAUDE_SMART_ENV_PATH, _bootstrap_defaults)
+
+
+def _without_generated_reranker_default(existing: str) -> str:
+    """Remove the bundled SDK's former template row, retaining all other bytes."""
+    key = "REFLEXIO_RERANK_ENABLED"
+    row = re.compile(r"(?m)^REFLEXIO_RERANK_ENABLED=true(?:\r?\n|\Z)")
+    if row.search(existing.removeprefix("\ufeff")) is None:
+        return existing
+
+    # A physical line can be part of a quoted multiline value. Parse the
+    # prepared SDK's dotenv grammar before removing an actual setting.
+    from io import StringIO
+
+    from dotenv.parser import parse_stream
+
+    pos = int(existing.startswith("\ufeff"))
+    assignments = []
+    for entry in parse_stream(StringIO(existing[pos:])):
+        text = entry.original.string
+        if entry.error:
+            return existing
+        if entry.key == key:
+            found = row.search(text)
+            assignments.append(
+                (pos + found.start(), pos + found.end()) if found else None
+            )
+        pos += len(text)
+    if len(assignments) != 1 or assignments[0] is None:
+        return existing
+    start, end = assignments[0]
+    return existing[:start] + existing[end:]
 
 
 def _bootstrap_defaults(existing: str) -> tuple[str | None, list[str]]:
@@ -501,6 +532,7 @@ def _bootstrap_defaults(existing: str) -> tuple[str | None, list[str]]:
     url = current.get(REFLEXIO_URL_ENV, os.environ.get(REFLEXIO_URL_ENV, ""))
     if reflexio_url_is_remote(url):
         return None, []
+    existing = _without_generated_reranker_default(existing)
     additions = []
     added = []
     for comment, key, default in _LOCAL_DEFAULT_ENTRIES:

@@ -111,6 +111,56 @@ def test_repair_preserves_caps_read_only_and_host_and_is_idempotent(
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    ("extra", "removed"),
+    [
+        (b"REFLEXIO_RERANK_ENABLED=true\r\n", True),
+        (b"REFLEXIO_RERANK_ENABLED=false\r\n", False),
+        (b"REFLEXIO_RERANK_ENABLED=true\r\nREFLEXIO_RERANK_ENABLED=false\r\n", False),
+        (b"NOTE='before\r\nREFLEXIO_RERANK_ENABLED=true\r\nafter'\r\n", False),
+        (
+            b"REFLEXIO_URL=https://external.example\r\nREFLEXIO_RERANK_ENABLED=true\r\n",
+            False,
+        ),
+    ],
+)
+def test_bootstrap_removes_only_the_generated_local_reranker_default(
+    tmp_path, extra, removed
+):
+    path = tmp_path / ".env"
+    original = b'\xef\xbb\xbf# retain this\r\nCLAUDE_SMART_READ_ONLY="1"\r\n'
+    original += b"REFLEXIO_ROW_LIMIT_INTERACTIONS=0\r\n"
+    path.write_bytes(original + extra)
+
+    env_config.repair_bootstrap_env(path)
+    result = original if removed else original + extra
+    assert path.read_bytes() == result
+    env_config.repair_bootstrap_env(path)
+    assert path.read_bytes() == result
+
+
+def test_prepared_install_removes_default_before_validating_windows_runtime(
+    tmp_path, monkeypatch
+):
+    target = tmp_path / ".env"
+    original = b"REFLEXIO_RERANK_ENABLED=true\r\n# retained comment\r\n"
+    target.write_bytes(original)
+    monkeypatch.setattr(env_config, "CLAUDE_SMART_ENV_PATH", target)
+    staged = []
+
+    def verify(path):
+        assert target.read_bytes() == original
+        staged.append(path.read_bytes())
+        assert b"REFLEXIO_RERANK_ENABLED=" not in staged[-1]
+
+    monkeypatch.setattr(env_config, "_verify_staged_windows_embedding", verify)
+    env_config.publish_install(
+        {}, _install_snapshot(target), None, prepared=True, check_windows_embedding=True
+    )
+    assert staged == [target.read_bytes()]
+    assert b"# retained comment\r\n" in staged[0]
+
+
 @pytest.mark.parametrize("operation", ["upsert", "defaults", "install"])
 def test_both_mutators_reject_a_live_transaction_then_read_latest_state(
     tmp_path, operation, monkeypatch
