@@ -11,6 +11,7 @@ import path from "node:path";
 import type { ClaudeSmartConfig } from "./types";
 import {
   activeConnection,
+  bundledBackendAlias,
   conflictingLegacyConnection,
   connectionKeys,
   isRemoteReflexioUrl,
@@ -217,7 +218,7 @@ export async function writeConfig(
   if (returnToLocal) {
     safeUpdate.REFLEXIO_URL = saved.local.url
       ? restoreLocalUrl(saved.local.url, defaultLocalUrl)
-      : defaultLocalUrl;
+      : bundledBackendAlias;
     safeUpdate.REFLEXIO_API_KEY = saved.local.apiKey;
   }
   const providedKey = String(update.REFLEXIO_API_KEY ?? "").trim();

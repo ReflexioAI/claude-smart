@@ -351,12 +351,16 @@ def test_dashboard_clearing_the_key_persists_the_default_local_url(
     env_file.write_text(
         'REFLEXIO_URL="https://www.reflexio.ai/"\nREFLEXIO_API_KEY="k"\n'
     )
-    _run_config_module(
+    resolved = _run_config_module(
         tmp_path,
+        'process.env.BACKEND_PORT = "18071"; '
         'await m.writeConfig({ REFLEXIO_URL: "https://www.reflexio.ai/", '
-        'REFLEXIO_API_KEY: "", REFLEXIO_NATIVE_CLI_MODEL: "" });',
+        'REFLEXIO_API_KEY: "", REFLEXIO_NATIVE_CLI_MODEL: "" }); '
+        'process.env.BACKEND_PORT = "18072"; '
+        "process.stdout.write((await m.managedReflexioSettings()).url);",
         {},
     )
+    assert resolved == "http://localhost:18072/"
     text = env_file.read_text()
     assert "REFLEXIO_URL=http://localhost:8071/" in text.splitlines()
     # A local URL is kept.
