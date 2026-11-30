@@ -139,6 +139,31 @@ def test_bootstrap_removes_only_the_generated_local_reranker_default(
     assert path.read_bytes() == result
 
 
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_bootstrap_preserves_bom_boundary_when_removing_first_setting(
+    tmp_path, newline
+):
+    from dotenv import dotenv_values
+
+    target = tmp_path / ".env"
+    endpoint = "http://127.0.0.1:18072"
+    after = newline.join(
+        (
+            f"REFLEXIO_EMBEDDING_SERVICE_URL={endpoint}".encode(),
+            b"CLAUDE_SMART_READ_ONLY=1",
+            b"REFLEXIO_ROW_LIMIT_INTERACTIONS=0",
+            b"",
+        )
+    )
+    bom = b"\xef\xbb\xbf"
+    target.write_bytes(bom + b"REFLEXIO_RERANK_ENABLED=true" + newline + after)
+
+    env_config.repair_bootstrap_env(target)
+
+    assert target.read_bytes() == bom + newline + after
+    assert dotenv_values(target)["REFLEXIO_EMBEDDING_SERVICE_URL"] == endpoint
+
+
 def test_bootstrap_repairs_generated_reranker_default_past_unparsed_lines(tmp_path):
     target = tmp_path / ".env"
     original = b"export -n LOCAL_SETTING\nCLAUDE_SMART_READ_ONLY=1\n"

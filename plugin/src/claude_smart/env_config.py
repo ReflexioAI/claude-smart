@@ -534,6 +534,11 @@ def _without_generated_reranker_default(existing: str) -> str:
     if len(assignments) != 1 or assignments[0] is None:
         return existing
     start, end = assignments[0]
+    # Keep a first-line BOM separate from the next key for readers that
+    # treat it as literal text. Preserve the removed line's newline style.
+    if start == 1 and existing.startswith("\ufeff"):
+        newline = "\r\n" if existing[:end].endswith("\r\n") else "\n"
+        return existing[:start] + newline + existing[end:]
     return existing[:start] + existing[end:]
 
 
