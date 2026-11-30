@@ -452,6 +452,10 @@ Upgrading from `CLAUDE_SMART_USE_LOCAL_EMBEDDING` requires removing the retired
 assignment after preserving the effective model, endpoint and timeout policy.
 See the [embedding upgrade guide](https://github.com/ReflexioAI/claude-smart/blob/main/DEVELOPER.md#upgrade-from-the-old-embedding-flag), including the case where an old local default shadowed a written `off`.
 
+Before upgrading the bundled backend, remove any manually saved
+`REFLEXIO_RERANK_ENABLED` assignment from `~/.claude-smart/.env`. The bundled
+backend keeps the reranker disabled through its own device setting.
+
 For troubleshooting, see [TROUBLESHOOTING.md](./TROUBLESHOOTING.md).
 
 ---

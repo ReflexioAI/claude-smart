@@ -446,7 +446,9 @@ def test_learning_preflight_preserves_explicit_sonnet_pin(
         ):
             pytest.skip("requires the eligibility-aware SDK bundle")
         roles = {
-            "should_run_model_name": False if pin_source == "prepared-eligibility" else None
+            "should_run_model_name": False
+            if pin_source == "prepared-eligibility"
+            else None
         }
         if pin_source == "reenabled-with-sonnet-role":
             roles["generation_model_name"] = pin
@@ -698,15 +700,20 @@ def test_backend_runner_pins_a_fresh_install(tmp_path: Path) -> None:
 
 @requires_binding_vendor
 @pytest.mark.parametrize("source", ["inherited", "saved"])
-def test_inference_owner_uses_same_retired_org_policy_as_backend(tmp_path, source):
+@pytest.mark.parametrize(
+    ("selector", "retired"),
+    [("REFLEXIO_DEFAULT_ORG_ID", "foreign-org"), ("REFLEXIO_RERANK_ENABLED", "false")],
+)
+def test_inference_owner_uses_same_retired_policy_as_backend(
+    tmp_path, source, selector, retired
+):
     dotenv = tmp_path / ".env"
     value = "REFLEXIO_EMBEDDING_PROVIDER=local_service\n"
-    selector = "REFLEXIO_DEFAULT_ORG_ID"
     if source == "saved":
-        value += f"{selector}=foreign-org\n"
+        value += f"{selector}={retired}\n"
     dotenv.write_text(value)
     env = _env(tmp_path)
-    env[selector] = "foreign-org"
+    env[selector] = retired
     env["REFLEXIO_ENV_FILE"] = str(dotenv)
     env.pop("PYTHON_DOTENV_DISABLED", None)
     result = subprocess.run(
