@@ -33,7 +33,8 @@ jobs:
   pytest:
     name: pytest suite
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # The full suite can take 35 minutes before runner setup and cleanup.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
