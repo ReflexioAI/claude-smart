@@ -344,7 +344,11 @@ def _has_saved_sonnet_pin() -> bool:
         return False
     roles = document.get("llm_config")
     pin = "local-cli/claude-code/sonnet"
-    return legacy_model == pin or isinstance(roles, dict) and pin in roles.values()
+    if not isinstance(roles, dict):
+        return False
+    return pin in roles.values() or (
+        roles.get("should_run_model_name") is False and legacy_model == pin
+    )
 
 
 def main() -> int:

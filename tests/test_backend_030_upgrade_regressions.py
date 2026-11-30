@@ -410,7 +410,14 @@ def test_preflight_refuses_saved_opencode_path_followed_by_blank(
 @requires_vendor
 @requires_binding_vendor
 @pytest.mark.parametrize(
-    "pin_source", ["environment", "stored-role", "prepared-eligibility"]
+    "pin_source",
+    [
+        "environment",
+        "stored-role",
+        "prepared-eligibility",
+        "reenabled-eligibility",
+        "reenabled-with-sonnet-role",
+    ],
 )
 def test_learning_preflight_preserves_explicit_sonnet_pin(
     tmp_path: Path, pin_source: str
@@ -428,12 +435,21 @@ def test_learning_preflight_preserves_explicit_sonnet_pin(
     original = json.dumps({"llm_config": {"generation_model_name": pin}})
     if pin_source == "environment":
         env["REFLEXIO_NATIVE_CLI_MODEL"] = pin
-    elif pin_source == "prepared-eligibility":
+    elif pin_source in {
+        "prepared-eligibility",
+        "reenabled-eligibility",
+        "reenabled-with-sonnet-role",
+    }:
         if (
             "read_conversion_document_with_eligibility_evidence"
             not in (VENDOR / "reflexio/config_file.py").read_text()
         ):
             pytest.skip("requires the eligibility-aware SDK bundle")
+        roles = {
+            "should_run_model_name": False if pin_source == "prepared-eligibility" else None
+        }
+        if pin_source == "reenabled-with-sonnet-role":
+            roles["generation_model_name"] = pin
         original = json.dumps(
             {
                 "_reflexio_config_file": {
@@ -441,7 +457,7 @@ def test_learning_preflight_preserves_explicit_sonnet_pin(
                     "legacy_eligibility_model": pin,
                 },
                 "storage_config": None,
-                "llm_config": {"should_run_model_name": False},
+                "llm_config": roles,
             }
         )
         config.parent.mkdir(parents=True)
@@ -462,13 +478,12 @@ def test_learning_preflight_preserves_explicit_sonnet_pin(
         )
 
     initial = preflight()
-    if pin_source != "environment":
+    if pin_source in {"environment", "reenabled-eligibility"}:
+        assert initial.returncode == 0, initial.stdout + initial.stderr
+    else:
         assert initial.returncode == 3, initial.stderr
         assert "local-cli/claude-code/sonnet" in initial.stdout
         assert config.read_text() == original
-    else:
-        # The canonical environment pin already expresses the complete intent.
-        assert initial.returncode == 0, initial.stdout + initial.stderr
     env["REFLEXIO_NATIVE_CLI_MODEL"] = pin
     repaired = preflight()
     assert repaired.returncode == 0, repaired.stderr
