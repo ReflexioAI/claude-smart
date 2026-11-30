@@ -123,6 +123,24 @@ def test_hook_commands_pass_explicit_host() -> None:
     assert all('hook_entry.sh" codex ' in c for c in codex_commands)
 
 
+def test_every_codex_hook_has_a_distinct_name_per_event() -> None:
+    # Codex's /hooks list labels a hook by its statusMessage and shows
+    # "Unnamed hook" without one; the same text is also its progress line.
+    hooks = _read_json("plugin/hooks/codex-hooks.json")["hooks"]
+    for event, blocks in hooks.items():
+        commands_by_name: dict[str, set[str]] = {}
+        for block in blocks:
+            for hook in block["hooks"]:
+                name = hook.get("statusMessage")
+                assert isinstance(name, str) and name.startswith("claude-smart: "), (event, hook)
+                commands_by_name.setdefault(name, set()).add(hook["command"])
+        # Only hooks that run the same command may share a name.
+        assert all(len(commands) == 1 for commands in commands_by_name.values()), (
+            event,
+            commands_by_name,
+        )
+
+
 def test_codex_hooks_use_expected_events_and_marketplace_fallback() -> None:
     hooks = _read_json("plugin/hooks/codex-hooks.json")["hooks"]
     codex_env = (REPO_ROOT / "plugin" / "scripts" / "_codex_env.sh").read_text()
