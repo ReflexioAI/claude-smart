@@ -161,6 +161,25 @@ def test_bootstrap_leaves_custom_multiline_reranker_assignment_intact(tmp_path):
     assert target.read_bytes() == original
 
 
+def test_configure_returns_to_local_after_migrating_generated_reranker_default(
+    tmp_path, monkeypatch
+):
+    target = tmp_path / ".env"
+    remote = "REFLEXIO_URL=https://managed.example"
+    original = f"{remote}\nREFLEXIO_RERANK_ENABLED=true\n# retain\n"
+    target.write_text(original)
+
+    def validate(staged):
+        assert target.read_text() == original
+        assert staged.read_text() == "REFLEXIO_URL=http://127.0.0.1:8071\n# retain\n"
+
+    monkeypatch.setattr(env_config, "_verify_staged_native_selection", validate)
+    env_config.update_settings(
+        {"REFLEXIO_URL": "http://127.0.0.1:8071"}, {"REFLEXIO_URL": [remote]}, target
+    )
+    assert target.read_text() == "REFLEXIO_URL=http://127.0.0.1:8071\n# retain\n"
+
+
 def test_prepared_install_removes_default_before_validating_windows_runtime(
     tmp_path, monkeypatch
 ):

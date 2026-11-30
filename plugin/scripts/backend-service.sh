@@ -53,12 +53,6 @@ export EMBEDDING_PORT
 # the source path in _lib.sh (claude_smart_source_reflexio_env).
 export REFLEXIO_ENV_FILE="$HOME/.claude-smart/.env"
 
-# claude-smart does not use the cross-encoder reranker. Hard-disable the whole
-# feature so its shared local inference service does not load or prewarm the
-# reranker model, even if a shared Reflexio env file enables it.
-unset REFLEXIO_RERANK_ENABLED
-export REFLEXIO_RERANK_DEVICE=off
-
 PLUGIN_ROOT="$(cd "$HERE/.." && pwd)"
 claude_smart_reexec_stable_plugin_root_if_needed "$PLUGIN_ROOT" "backend-service.sh" "$@"
 claude_smart_append_service_paths "$PLUGIN_ROOT"

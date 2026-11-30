@@ -182,7 +182,8 @@ def update_settings(
     an existing empty assignment remains present. Unrelated edits survive.
     Values travel on stdin to the prepared module, never command arguments.
     """
-    edit = _settings_editor(updates, expected)
+    edit_settings = _settings_editor(updates, expected)
+    entering_local = False
     validate_native = bool(
         updates.keys() & (RETIRED_LEARNING_ENVS | {NATIVE_MODEL_ENV})
     )
@@ -196,9 +197,17 @@ def update_settings(
         requested_url = updates[REFLEXIO_URL_ENV]
         if requested_url is None:
             requested_url = os.environ.get(REFLEXIO_URL_ENV, "")
-        validate_native |= reflexio_url_is_remote(
+        entering_local = reflexio_url_is_remote(
             previous_url
         ) and not reflexio_url_is_remote(requested_url)
+        validate_native |= entering_local
+
+    def edit(existing: str) -> tuple[str | None, None]:
+        edited, result = edit_settings(existing)
+        if entering_local and edited is not None:
+            edited = _without_generated_reranker_default(edited)
+        return edited, result
+
     _edit_env_file(
         path or CLAUDE_SMART_ENV_PATH,
         edit,

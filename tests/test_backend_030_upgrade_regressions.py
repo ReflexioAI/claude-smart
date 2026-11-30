@@ -26,6 +26,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -696,6 +697,30 @@ def test_backend_runner_pins_a_fresh_install(tmp_path: Path) -> None:
             assert connection.execute(
                 "SELECT org_id FROM _dataset_identity"
             ).fetchone() == (ORG,)
+
+
+@pytest.mark.parametrize("retired", [False, True])
+def test_bundled_launcher_disables_reranking_in_the_selected_sdk_format(
+    monkeypatch, retired
+):
+    configure = runpy.run_path(str(RUNNER))["configure_bundled_reranking"]
+    registry = ModuleType("reflexio.removed_env")
+    registry.REMOVED_ENV_ALIASES = (
+        {"REFLEXIO_RERANK_ENABLED": "REFLEXIO_RERANK_DEVICE"} if retired else {}
+    )
+    monkeypatch.setitem(sys.modules, registry.__name__, registry)
+    monkeypatch.setitem(configure.__globals__, "find_spec", lambda _: object())
+    monkeypatch.setenv("REFLEXIO_RERANK_ENABLED", "true")
+    monkeypatch.setenv("REFLEXIO_RERANK_DEVICE", "cuda")
+
+    configure()
+
+    if retired:
+        assert "REFLEXIO_RERANK_ENABLED" not in os.environ
+        assert os.environ["REFLEXIO_RERANK_DEVICE"] == "off"
+    else:
+        assert os.environ["REFLEXIO_RERANK_ENABLED"] == "false"
+        assert "REFLEXIO_RERANK_DEVICE" not in os.environ
 
 
 @requires_binding_vendor

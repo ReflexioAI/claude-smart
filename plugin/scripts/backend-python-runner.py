@@ -84,8 +84,26 @@ def check_openclaw_configuration() -> None:
         raise LearningSelectionError(str(exc)) from None
 
 
+def configure_bundled_reranking() -> None:
+    """Keep reranking off with either generation of the bundled SDK."""
+    legacy = "REFLEXIO_RERANK_ENABLED"
+    device = "REFLEXIO_RERANK_DEVICE"
+    retired = False
+    if find_spec("reflexio.removed_env") is not None:
+        from reflexio.removed_env import REMOVED_ENV_ALIASES
+
+        retired = legacy in REMOVED_ENV_ALIASES
+    if retired:
+        os.environ.pop(legacy, None)
+        os.environ[device] = "off"
+    else:
+        os.environ.pop(device, None)
+        os.environ[legacy] = "false"
+
+
 def prepare_native_sdk_environment() -> None:
     """Publish admitted intent only in the backend child and its workers."""
+    configure_bundled_reranking()
     target = admit_native_learning_target()
     if target is not None and target.host in {"claude-code", "codex"}:
         use_prepared_launcher(Path(__file__).parent.parent, target.host)
