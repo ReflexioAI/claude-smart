@@ -732,6 +732,11 @@ def test_bundled_launcher_disables_reranking_in_the_selected_sdk_format(
 def test_inference_owner_uses_same_retired_policy_as_backend(
     tmp_path, source, selector, retired
 ):
+    registry = VENDOR / "reflexio" / "removed_env.py"
+    if selector == "REFLEXIO_RERANK_ENABLED" and (
+        not registry.is_file() or f'"{selector}":' not in registry.read_text()
+    ):
+        pytest.skip("selected SDK accepts the predecessor reranker setting")
     dotenv = tmp_path / ".env"
     value = "REFLEXIO_EMBEDDING_PROVIDER=local_service\n"
     if source == "saved":

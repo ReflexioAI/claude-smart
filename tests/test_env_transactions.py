@@ -161,23 +161,28 @@ def test_bootstrap_leaves_custom_multiline_reranker_assignment_intact(tmp_path):
     assert target.read_bytes() == original
 
 
+@pytest.mark.parametrize("local", [None, "http://127.0.0.1:8071"])
 def test_configure_returns_to_local_after_migrating_generated_reranker_default(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, local
 ):
     target = tmp_path / ".env"
     remote = "REFLEXIO_URL=https://managed.example"
     original = f"{remote}\nREFLEXIO_RERANK_ENABLED=true\n# retain\n"
     target.write_text(original)
 
-    def validate(staged):
+    monkeypatch.setenv("REFLEXIO_URL", "https://managed.example")
+    expected = (f"REFLEXIO_URL={local}\n" if local else "") + "# retain\n"
+
+    def validate(staged, *, local_backend):
+        assert local_backend
         assert target.read_text() == original
-        assert staged.read_text() == "REFLEXIO_URL=http://127.0.0.1:8071\n# retain\n"
+        assert staged.read_text() == expected
 
     monkeypatch.setattr(env_config, "_verify_staged_native_selection", validate)
     env_config.update_settings(
-        {"REFLEXIO_URL": "http://127.0.0.1:8071"}, {"REFLEXIO_URL": [remote]}, target
+        {"REFLEXIO_URL": local}, {"REFLEXIO_URL": [remote]}, target
     )
-    assert target.read_text() == "REFLEXIO_URL=http://127.0.0.1:8071\n# retain\n"
+    assert target.read_text() == expected
 
 
 def test_prepared_install_removes_default_before_validating_windows_runtime(

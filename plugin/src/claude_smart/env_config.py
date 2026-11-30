@@ -20,6 +20,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
 from filelock import Timeout, UnixFileLock, WindowsFileLock
@@ -194,9 +195,8 @@ def update_settings(
             if original_urls
             else os.environ.get(REFLEXIO_URL_ENV, "")
         )
-        requested_url = updates[REFLEXIO_URL_ENV]
-        if requested_url is None:
-            requested_url = os.environ.get(REFLEXIO_URL_ENV, "")
+        # Configure removes the managed URL when no saved local URL exists.
+        requested_url = updates[REFLEXIO_URL_ENV] or ""
         entering_local = reflexio_url_is_remote(
             previous_url
         ) and not reflexio_url_is_remote(requested_url)
@@ -211,7 +211,11 @@ def update_settings(
     _edit_env_file(
         path or CLAUDE_SMART_ENV_PATH,
         edit,
-        validate=_verify_staged_native_selection if validate_native else None,
+        validate=(
+            partial(_verify_staged_native_selection, local_backend=entering_local)
+            if validate_native
+            else None
+        ),
     )
 
 
@@ -761,7 +765,9 @@ def _verify_opencode_loader(
     raise SettingsPreflightError(80)
 
 
-def _verify_staged_native_selection(staged: Path) -> None:
+def _verify_staged_native_selection(
+    staged: Path, *, local_backend: bool = False
+) -> None:
     """Use the prepared SDK before committing a changed native selection."""
     values = {}
     nonempty_saved: set[str] = set()
@@ -782,7 +788,7 @@ def _verify_staged_native_selection(staged: Path) -> None:
         raise SettingsConflictError(
             "An exported native target would hide this saved change; clear it and retry"
         )
-    if reflexio_url_is_remote(
+    if not local_backend and reflexio_url_is_remote(
         values.get(REFLEXIO_URL_ENV, os.environ.get(REFLEXIO_URL_ENV, ""))
     ):
         return  # Inactive local preferences never activate a managed backend.

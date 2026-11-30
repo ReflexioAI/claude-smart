@@ -103,12 +103,12 @@ def configure_bundled_reranking() -> None:
 
 def prepare_native_sdk_environment() -> None:
     """Publish admitted intent only in the backend child and its workers."""
-    configure_bundled_reranking()
     target = admit_native_learning_target()
     if target is not None and target.host in {"claude-code", "codex"}:
         use_prepared_launcher(Path(__file__).parent.parent, target.host)
     if target is not None and target.host == "opencode":
         configure_opencode_launcher(Path(__file__).parent.parent)
+    configure_bundled_reranking()
     os.environ["REFLEXIO_NATIVE_CLI_MODEL"] = target.reference if target else ""
     # The SDK reloads dotenv in workers; empty masks never modify the saved file.
     os.environ["CLAUDE_SMART_USE_LOCAL_CLI"] = ""
