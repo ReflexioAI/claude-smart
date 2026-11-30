@@ -20,7 +20,6 @@ import sys
 import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack
-from functools import partial
 from pathlib import Path
 
 from filelock import Timeout, UnixFileLock, WindowsFileLock
@@ -76,6 +75,24 @@ def reflexio_url_is_remote(url: str) -> bool:
     the shell helper matches the raw value too.
     """
     return bool(url) and _LOCAL_REFLEXIO_URL_RE.fullmatch(url) is None
+
+
+def _uses_bundled_backend(url: str) -> bool:
+    """Match the backend hook's default URL and loopback ownership check."""
+    if not url or url in {
+        "http://localhost:8071",
+        "http://localhost:8071/",
+        "http://127.0.0.1:8071",
+        "http://127.0.0.1:8071/",
+    }:
+        return True
+    if reflexio_url_is_remote(url):
+        return False
+    authority = re.split(r"[/#?]", url.removeprefix("http://"), maxsplit=1)[0]
+    if ":" not in authority:
+        authority += ":80"
+    port = os.environ.get("BACKEND_PORT") or "8071"
+    return authority in {f"localhost:{port}", f"127.0.0.1:{port}"}
 
 
 def parse_env_line(line: str) -> tuple[str, str] | None:
@@ -184,7 +201,7 @@ def update_settings(
     Values travel on stdin to the prepared module, never command arguments.
     """
     edit_settings = _settings_editor(updates, expected)
-    entering_local = False
+    entering_bundled = False
     validate_native = bool(
         updates.keys() & (RETIRED_LEARNING_ENVS | {NATIVE_MODEL_ENV})
     )
@@ -195,27 +212,26 @@ def update_settings(
             if original_urls
             else os.environ.get(REFLEXIO_URL_ENV, "")
         )
-        # Configure removes the managed URL when no saved local URL exists.
-        requested_url = updates[REFLEXIO_URL_ENV] or ""
-        entering_local = reflexio_url_is_remote(
+        requested_url = updates[REFLEXIO_URL_ENV]
+        if requested_url is None:
+            requested_url = os.environ.get(REFLEXIO_URL_ENV, "")
+        entering_bundled = not _uses_bundled_backend(
+            previous_url
+        ) and _uses_bundled_backend(requested_url)
+        validate_native |= reflexio_url_is_remote(
             previous_url
         ) and not reflexio_url_is_remote(requested_url)
-        validate_native |= entering_local
 
     def edit(existing: str) -> tuple[str | None, None]:
         edited, result = edit_settings(existing)
-        if entering_local and edited is not None:
+        if entering_bundled and edited is not None:
             edited = _without_generated_reranker_default(edited)
         return edited, result
 
     _edit_env_file(
         path or CLAUDE_SMART_ENV_PATH,
         edit,
-        validate=(
-            partial(_verify_staged_native_selection, local_backend=entering_local)
-            if validate_native
-            else None
-        ),
+        validate=_verify_staged_native_selection if validate_native else None,
     )
 
 
@@ -550,7 +566,8 @@ def _bootstrap_defaults(existing: str) -> tuple[str | None, list[str]]:
     url = current.get(REFLEXIO_URL_ENV, os.environ.get(REFLEXIO_URL_ENV, ""))
     if reflexio_url_is_remote(url):
         return None, []
-    existing = _without_generated_reranker_default(existing)
+    if _uses_bundled_backend(url):
+        existing = _without_generated_reranker_default(existing)
     additions = []
     added = []
     for comment, key, default in _LOCAL_DEFAULT_ENTRIES:
@@ -770,9 +787,7 @@ def _verify_opencode_loader(
     raise SettingsPreflightError(80)
 
 
-def _verify_staged_native_selection(
-    staged: Path, *, local_backend: bool = False
-) -> None:
+def _verify_staged_native_selection(staged: Path) -> None:
     """Use the prepared SDK before committing a changed native selection."""
     values = {}
     nonempty_saved: set[str] = set()
@@ -793,7 +808,7 @@ def _verify_staged_native_selection(
         raise SettingsConflictError(
             "An exported native target would hide this saved change; clear it and retry"
         )
-    if not local_backend and reflexio_url_is_remote(
+    if reflexio_url_is_remote(
         values.get(REFLEXIO_URL_ENV, os.environ.get(REFLEXIO_URL_ENV, ""))
     ):
         return  # Inactive local preferences never activate a managed backend.

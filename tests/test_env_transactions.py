@@ -122,6 +122,10 @@ def test_repair_preserves_caps_read_only_and_host_and_is_idempotent(
             b"REFLEXIO_URL=https://external.example\r\nREFLEXIO_RERANK_ENABLED=true\r\n",
             False,
         ),
+        (
+            b"REFLEXIO_URL=http://localhost:18071/\r\nREFLEXIO_RERANK_ENABLED=true\r\n",
+            False,
+        ),
     ],
 )
 def test_bootstrap_removes_only_the_generated_local_reranker_default(
@@ -186,28 +190,39 @@ def test_bootstrap_leaves_custom_multiline_reranker_assignment_intact(tmp_path):
     assert target.read_bytes() == original
 
 
-@pytest.mark.parametrize("local", [None, "http://127.0.0.1:8071"])
-def test_configure_returns_to_local_after_migrating_generated_reranker_default(
-    tmp_path, monkeypatch, local
+@pytest.mark.parametrize(
+    ("destination", "migrated"),
+    [
+        (None, False),
+        ("http://localhost:18071/", False),
+        ("http://127.0.0.1:8071", True),
+    ],
+)
+def test_configure_migrates_only_when_switching_to_the_bundled_backend(
+    tmp_path, monkeypatch, destination, migrated
 ):
     target = tmp_path / ".env"
     remote = "REFLEXIO_URL=https://managed.example"
-    original = f"{remote}\nREFLEXIO_RERANK_ENABLED=true\n# retain\n"
+    old_default = "REFLEXIO_RERANK_ENABLED=true\n"
+    original = f"{remote}\n{old_default}# retain\n"
     target.write_text(original)
 
     monkeypatch.setenv("REFLEXIO_URL", "https://managed.example")
-    expected = (f"REFLEXIO_URL={local}\n" if local else "") + "# retain\n"
+    monkeypatch.setenv("BACKEND_PORT", "8071")
+    expected = f"REFLEXIO_URL={destination}\n" if destination else ""
+    expected += ("" if migrated else old_default) + "# retain\n"
+    checked = []
 
-    def validate(staged, *, local_backend):
-        assert local_backend
+    def validate(staged):
+        checked.append(staged.read_text())
         assert target.read_text() == original
-        assert staged.read_text() == expected
 
     monkeypatch.setattr(env_config, "_verify_staged_native_selection", validate)
     env_config.update_settings(
-        {"REFLEXIO_URL": local}, {"REFLEXIO_URL": [remote]}, target
+        {"REFLEXIO_URL": destination}, {"REFLEXIO_URL": [remote]}, target
     )
     assert target.read_text() == expected
+    assert checked == ([expected] if destination else [])
 
 
 def test_prepared_install_removes_default_before_validating_windows_runtime(

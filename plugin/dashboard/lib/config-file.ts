@@ -178,7 +178,7 @@ export async function writeConfig(
 
   // Clearing the API key means local mode, but the hooks and service scripts
   // pick the mode from the URL: a remote URL left without a key would keep
-  // them remote with no credentials. Drop that URL so the result is local.
+  // them remote with no credentials. Save a local URL to override any inherited endpoint.
   const current = new Map<string, string>();
   for (const line of lines) {
     const pair = parseLine(line);
@@ -214,11 +214,10 @@ export async function writeConfig(
   const returnToLocal =
     !finalValue("REFLEXIO_API_KEY").trim() &&
     isRemoteReflexioUrl(finalValue("REFLEXIO_URL") || currentUrl);
-  const dropUrl = returnToLocal && !saved.local.url;
-  if (dropUrl) {
-    delete safeUpdate.REFLEXIO_URL;
-  } else if (returnToLocal) {
-    safeUpdate.REFLEXIO_URL = restoreLocalUrl(saved.local.url, defaultLocalUrl);
+  if (returnToLocal) {
+    safeUpdate.REFLEXIO_URL = saved.local.url
+      ? restoreLocalUrl(saved.local.url, defaultLocalUrl)
+      : defaultLocalUrl;
     safeUpdate.REFLEXIO_API_KEY = saved.local.apiKey;
   }
   const providedKey = String(update.REFLEXIO_API_KEY ?? "").trim();
@@ -229,7 +228,7 @@ export async function writeConfig(
     ...rotateConnections(
       current,
       active,
-      dropUrl ? defaultLocalUrl : finalValue("REFLEXIO_URL"),
+      finalValue("REFLEXIO_URL"),
       defaultLocalUrl,
       {
         discardActiveKey: "REFLEXIO_API_KEY" in update && !providedKey,
@@ -240,7 +239,6 @@ export async function writeConfig(
   if (updates.CLAUDE_SMART_CLI_TIMEOUT?.trim() === "") {
     updates.CLAUDE_SMART_CLI_TIMEOUT = null;
   }
-  if (dropUrl) updates.REFLEXIO_URL = null;
   // Connection decisions above depend on these originals too. Compare them
   // under the publisher's lock so a concurrent save cannot mix endpoint keys.
   const dependencies = new Set([...Object.keys(updates), ...connectionKeys]);
