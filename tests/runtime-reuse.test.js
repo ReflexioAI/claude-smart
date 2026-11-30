@@ -112,6 +112,13 @@ if (process.platform === "win32") {
 assert.throws(() => pinHookNode(mutable), /link outside/);
 fs.unlinkSync(escape);
 fs.writeFileSync(path.join(current, "sibling"), "also part of the snapshot");
+// A strict umask at copy time must not change the directory modes the
+// snapshot digest covers.
+if (process.platform !== "win32") {
+  for (const directory of [path.dirname(mutable), path.join(current, "deep"), path.join(current, "real")])
+    fs.chmodSync(directory, 0o755);
+  process.umask(0o077);
+}
 const pinned = pinHookNode(mutable);
 const launchers = path.join(fs.realpathSync.native(owner), "launchers");
 assert.ok(pinned.startsWith(launchers + path.sep));

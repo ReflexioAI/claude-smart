@@ -154,6 +154,27 @@ def test_node_trusts_only_current_plugin_hashes_and_preserves_unrelated_state(
     assert f"{_PLUGIN}:old" not in data["hooks"]["state"]
 
 
+def test_node_stores_split_declaration_and_content_hashes(node_install):
+    # Codex 0.170+ reports "<declaration>/<plugin content>" and only trusts
+    # a hook whose state carries the two halves in separate fields.
+    result, config = node_install(
+        hooks=[
+            {
+                "pluginId": _PLUGIN,
+                "key": f"{_PLUGIN}:stop",
+                "currentHash": "sha256:decl/sha256:content",
+            }
+        ]
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = tomllib.loads(config.read_text())["hooks"]["state"][f"{_PLUGIN}:stop"]
+    assert state == {
+        "enabled": True,
+        "trusted_hash": "sha256:decl",
+        "trusted_content_hash": "sha256:content",
+    }
+
+
 @pytest.mark.parametrize(
     "mode", ["error", "nodata", "malformed", "exit", "exit_after_output"]
 )
