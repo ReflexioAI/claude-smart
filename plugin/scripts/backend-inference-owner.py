@@ -47,9 +47,9 @@ def inference_is_colocated() -> bool:
 
                 # Match the backend launcher. A removed inherited selector
                 # must not affect topology; the SDK still checks dotenv keys.
-                selector = "REFLEXIO_DEFAULT_ORG_ID"
-                if selector in REMOVED_ENV_ALIASES:
-                    os.environ.pop(selector, None)
+                for selector in ("REFLEXIO_DEFAULT_ORG_ID", "REFLEXIO_RERANK_ENABLED"):
+                    if selector in REMOVED_ENV_ALIASES:
+                        os.environ.pop(selector, None)
         finally:
             if previous is None:
                 os.environ.pop("PYTHON_DOTENV_DISABLED", None)

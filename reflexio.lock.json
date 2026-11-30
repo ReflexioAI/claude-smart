@@ -2,9 +2,9 @@
   "package": "reflexio-ai",
   "repo": "https://github.com/ReflexioAI/reflexio.git",
   "version": "0.2.35",
-  "commit": "dbdad01ac0e1f86f4fef92aee3b3a33f8c54ca06",
+  "commit": "0cd65872798843cd2610833fb05b991db8aa0c77",
   "dependency": "reflexio-ai>=0.2.34",
   "source": "vendor",
   "vendor_path": "plugin/vendor/reflexio",
-  "updated_at": "2026-11-30T10:08:07Z"
+  "updated_at": "2026-11-30T10:09:19Z"
 }

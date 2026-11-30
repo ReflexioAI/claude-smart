@@ -26,6 +26,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -446,7 +447,9 @@ def test_learning_preflight_preserves_explicit_sonnet_pin(
         ):
             pytest.skip("requires the eligibility-aware SDK bundle")
         roles = {
-            "should_run_model_name": False if pin_source == "prepared-eligibility" else None
+            "should_run_model_name": False
+            if pin_source == "prepared-eligibility"
+            else None
         }
         if pin_source == "reenabled-with-sonnet-role":
             roles["generation_model_name"] = pin
@@ -696,17 +699,51 @@ def test_backend_runner_pins_a_fresh_install(tmp_path: Path) -> None:
             ).fetchone() == (ORG,)
 
 
+@pytest.mark.parametrize("retired", [False, True])
+def test_bundled_launcher_disables_reranking_in_the_selected_sdk_format(
+    monkeypatch, retired
+):
+    configure = runpy.run_path(str(RUNNER))["configure_bundled_reranking"]
+    registry = ModuleType("reflexio.removed_env")
+    registry.REMOVED_ENV_ALIASES = (
+        {"REFLEXIO_RERANK_ENABLED": "REFLEXIO_RERANK_DEVICE"} if retired else {}
+    )
+    monkeypatch.setitem(sys.modules, registry.__name__, registry)
+    monkeypatch.setitem(configure.__globals__, "find_spec", lambda _: object())
+    monkeypatch.setenv("REFLEXIO_RERANK_ENABLED", "true")
+    monkeypatch.setenv("REFLEXIO_RERANK_DEVICE", "cuda")
+
+    configure()
+
+    if retired:
+        assert "REFLEXIO_RERANK_ENABLED" not in os.environ
+        assert os.environ["REFLEXIO_RERANK_DEVICE"] == "off"
+    else:
+        assert os.environ["REFLEXIO_RERANK_ENABLED"] == "false"
+        assert "REFLEXIO_RERANK_DEVICE" not in os.environ
+
+
 @requires_binding_vendor
 @pytest.mark.parametrize("source", ["inherited", "saved"])
-def test_inference_owner_uses_same_retired_org_policy_as_backend(tmp_path, source):
+@pytest.mark.parametrize(
+    ("selector", "retired"),
+    [("REFLEXIO_DEFAULT_ORG_ID", "foreign-org"), ("REFLEXIO_RERANK_ENABLED", "false")],
+)
+def test_inference_owner_uses_same_retired_policy_as_backend(
+    tmp_path, source, selector, retired
+):
+    registry = VENDOR / "reflexio" / "removed_env.py"
+    if selector == "REFLEXIO_RERANK_ENABLED" and (
+        not registry.is_file() or f'"{selector}":' not in registry.read_text()
+    ):
+        pytest.skip("selected SDK accepts the predecessor reranker setting")
     dotenv = tmp_path / ".env"
     value = "REFLEXIO_EMBEDDING_PROVIDER=local_service\n"
-    selector = "REFLEXIO_DEFAULT_ORG_ID"
     if source == "saved":
-        value += f"{selector}=foreign-org\n"
+        value += f"{selector}={retired}\n"
     dotenv.write_text(value)
     env = _env(tmp_path)
-    env[selector] = "foreign-org"
+    env[selector] = retired
     env["REFLEXIO_ENV_FILE"] = str(dotenv)
     env.pop("PYTHON_DOTENV_DISABLED", None)
     result = subprocess.run(

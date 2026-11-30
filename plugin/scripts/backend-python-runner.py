@@ -84,6 +84,23 @@ def check_openclaw_configuration() -> None:
         raise LearningSelectionError(str(exc)) from None
 
 
+def configure_bundled_reranking() -> None:
+    """Keep reranking off with either generation of the bundled SDK."""
+    legacy = "REFLEXIO_RERANK_ENABLED"
+    device = "REFLEXIO_RERANK_DEVICE"
+    retired = False
+    if find_spec("reflexio.removed_env") is not None:
+        from reflexio.removed_env import REMOVED_ENV_ALIASES
+
+        retired = legacy in REMOVED_ENV_ALIASES
+    if retired:
+        os.environ.pop(legacy, None)
+        os.environ[device] = "off"
+    else:
+        os.environ.pop(device, None)
+        os.environ[legacy] = "false"
+
+
 def prepare_native_sdk_environment() -> None:
     """Publish admitted intent only in the backend child and its workers."""
     target = admit_native_learning_target()
@@ -91,6 +108,7 @@ def prepare_native_sdk_environment() -> None:
         use_prepared_launcher(Path(__file__).parent.parent, target.host)
     if target is not None and target.host == "opencode":
         configure_opencode_launcher(Path(__file__).parent.parent)
+    configure_bundled_reranking()
     os.environ["REFLEXIO_NATIVE_CLI_MODEL"] = target.reference if target else ""
     # The SDK reloads dotenv in workers; empty masks never modify the saved file.
     os.environ["CLAUDE_SMART_USE_LOCAL_CLI"] = ""

@@ -1,6 +1,7 @@
 type Connection = { url: string; apiKey: string };
 type Source = "local" | "managed";
 
+export const bundledBackendAlias: string;
 export const connectionKeys: string[];
 export function activeConnection(
   values: ReadonlyMap<string, string>, launchEnv?: Record<string, string | undefined>,

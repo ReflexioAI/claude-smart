@@ -341,7 +341,9 @@ def test_dashboard_proxy_follows_the_backend_port_for_default_spellings(
     assert json.loads(out)["url"] == "http://localhost:7000/"
 
 
-def test_dashboard_clearing_the_key_drops_a_remote_url(tmp_path: Path) -> None:
+def test_dashboard_clearing_the_key_persists_the_default_local_url(
+    tmp_path: Path,
+) -> None:
     # An empty key is local mode; a remote URL left behind would keep hooks
     # and services remote with no credentials.
     env_file = tmp_path / ".claude-smart" / ".env"
@@ -349,14 +351,18 @@ def test_dashboard_clearing_the_key_drops_a_remote_url(tmp_path: Path) -> None:
     env_file.write_text(
         'REFLEXIO_URL="https://www.reflexio.ai/"\nREFLEXIO_API_KEY="k"\n'
     )
-    _run_config_module(
+    resolved = _run_config_module(
         tmp_path,
+        'process.env.BACKEND_PORT = "18071"; '
         'await m.writeConfig({ REFLEXIO_URL: "https://www.reflexio.ai/", '
-        'REFLEXIO_API_KEY: "", REFLEXIO_NATIVE_CLI_MODEL: "" });',
+        'REFLEXIO_API_KEY: "", REFLEXIO_NATIVE_CLI_MODEL: "" }); '
+        'process.env.BACKEND_PORT = "18072"; '
+        "process.stdout.write((await m.managedReflexioSettings()).url);",
         {},
     )
+    assert resolved == "http://localhost:18072/"
     text = env_file.read_text()
-    assert "REFLEXIO_URL" not in text
+    assert "REFLEXIO_URL=http://localhost:8071/" in text.splitlines()
     # A local URL is kept.
     env_file.write_text('REFLEXIO_URL="http://localhost:8071/"\nREFLEXIO_API_KEY="k"\n')
     _run_config_module(tmp_path, 'await m.writeConfig({ REFLEXIO_API_KEY: "" });', {})
@@ -434,10 +440,11 @@ def test_explicitly_clearing_managed_key_also_forgets_saved_dashboard_key(
     )
     _run_config_module(
         tmp_path,
-        'await m.writeConfig({REFLEXIO_API_KEY:"",REFLEXIO_NATIVE_CLI_MODEL:""}); process.stdout.write("true");',
+        'process.env.REFLEXIO_URL = "https://managed.example/"; await m.writeConfig({REFLEXIO_API_KEY:"",REFLEXIO_NATIVE_CLI_MODEL:""}); process.stdout.write("true");',
         {},
     )
     assert "cloud-secret" not in config.read_text()
+    assert "REFLEXIO_URL=http://localhost:8071/" in config.read_text()
 
 
 @pytest.mark.parametrize("existing", [False, True])

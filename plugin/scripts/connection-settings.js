@@ -12,8 +12,9 @@ const connectionKeys = [
   ...activeConnectionKeys, ALTERNATE_URL, ALTERNATE_KEY, ...legacyConnectionKeys,
 ];
 // These spellings are also interpreted as the bundled backend by _lib.sh.
+const bundledBackendAlias = "http://localhost:8071/";
 const bundledUrls = new Set([
-  "http://localhost:8071", "http://localhost:8071/",
+  "http://localhost:8071", bundledBackendAlias,
   "http://127.0.0.1:8071", "http://127.0.0.1:8071/",
 ]);
 
@@ -200,6 +201,7 @@ function rotateConnections(
 
 module.exports = {
   activeConnection,
+  bundledBackendAlias,
   conflictingLegacyConnection,
   connectionKeys,
   isRemoteReflexioUrl,

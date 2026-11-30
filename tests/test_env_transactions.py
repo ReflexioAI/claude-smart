@@ -18,7 +18,7 @@ import pytest
 from claude_smart import env_config
 
 from tests.settings_owner_cases import assert_real_settings_owner
-from tests.settings_owner_cases import locked_owner_wheel as locked_owner_wheel  # noqa: PLC0414 — register the shared pytest fixture
+from tests.settings_owner_cases import locked_owner_wheels as locked_owner_wheels  # noqa: PLC0414 — register the shared pytest fixture
 
 
 def _append_settings(path, values):
@@ -109,6 +109,142 @@ def test_repair_preserves_caps_read_only_and_host_and_is_idempotent(
     before = path.read_bytes()
     assert env_config.repair_bootstrap_env(path) == []
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("extra", "removed"),
+    [
+        (b"REFLEXIO_RERANK_ENABLED=true\r\n", True),
+        (b"REFLEXIO_RERANK_ENABLED=false\r\n", False),
+        (b"REFLEXIO_RERANK_ENABLED=true\r\nREFLEXIO_RERANK_ENABLED=false\r\n", False),
+        (b"NOTE='before\r\nREFLEXIO_RERANK_ENABLED=true\r\nafter'\r\n", False),
+        (
+            b"REFLEXIO_URL=https://external.example\r\nREFLEXIO_RERANK_ENABLED=true\r\n",
+            False,
+        ),
+        (
+            b"REFLEXIO_URL=http://localhost:18071/\r\nREFLEXIO_RERANK_ENABLED=true\r\n",
+            False,
+        ),
+    ],
+)
+def test_bootstrap_removes_only_the_generated_local_reranker_default(
+    tmp_path, extra, removed
+):
+    path = tmp_path / ".env"
+    original = b'\xef\xbb\xbf# retain this\r\nCLAUDE_SMART_READ_ONLY="1"\r\n'
+    original += b"REFLEXIO_ROW_LIMIT_INTERACTIONS=0\r\n"
+    path.write_bytes(original + extra)
+
+    env_config.repair_bootstrap_env(path)
+    result = original if removed else original + extra
+    assert path.read_bytes() == result
+    env_config.repair_bootstrap_env(path)
+    assert path.read_bytes() == result
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_bootstrap_preserves_bom_boundary_when_removing_first_setting(
+    tmp_path, newline
+):
+    from dotenv import dotenv_values
+
+    target = tmp_path / ".env"
+    endpoint = "http://127.0.0.1:18072"
+    after = newline.join(
+        (
+            f"REFLEXIO_EMBEDDING_SERVICE_URL={endpoint}".encode(),
+            b"CLAUDE_SMART_READ_ONLY=1",
+            b"REFLEXIO_ROW_LIMIT_INTERACTIONS=0",
+            b"",
+        )
+    )
+    bom = b"\xef\xbb\xbf"
+    target.write_bytes(bom + b"REFLEXIO_RERANK_ENABLED=true" + newline + after)
+
+    env_config.repair_bootstrap_env(target)
+
+    assert target.read_bytes() == bom + newline + after
+    assert dotenv_values(target)["REFLEXIO_EMBEDDING_SERVICE_URL"] == endpoint
+
+
+def test_bootstrap_repairs_generated_reranker_default_past_unparsed_lines(tmp_path):
+    target = tmp_path / ".env"
+    original = b"export -n LOCAL_SETTING\nCLAUDE_SMART_READ_ONLY=1\n"
+    original += b"REFLEXIO_ROW_LIMIT_INTERACTIONS=0\n"
+    target.write_bytes(original + b"REFLEXIO_RERANK_ENABLED=true\n")
+
+    env_config.repair_bootstrap_env(target)
+    assert target.read_bytes() == original
+
+
+def test_bootstrap_leaves_custom_multiline_reranker_assignment_intact(tmp_path):
+    target = tmp_path / ".env"
+    original = (
+        b"CLAUDE_SMART_READ_ONLY=1\nREFLEXIO_ROW_LIMIT_INTERACTIONS=0\n"
+        b"REFLEXIO_RERANK_ENABLED='custom\nREFLEXIO_RERANK_ENABLED=true\nvalue'\n"
+    )
+    target.write_bytes(original)
+
+    env_config.repair_bootstrap_env(target)
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("destination", "migrated"),
+    [
+        (None, False),
+        ("http://localhost:18071/", False),
+        ("http://127.0.0.1:8071", True),
+    ],
+)
+def test_configure_migrates_only_when_switching_to_the_bundled_backend(
+    tmp_path, monkeypatch, destination, migrated
+):
+    target = tmp_path / ".env"
+    remote = "REFLEXIO_URL=https://managed.example"
+    old_default = "REFLEXIO_RERANK_ENABLED=true\n"
+    original = f"{remote}\n{old_default}# retain\n"
+    target.write_text(original)
+
+    monkeypatch.setenv("REFLEXIO_URL", "https://managed.example")
+    monkeypatch.setenv("BACKEND_PORT", "8071")
+    expected = f"REFLEXIO_URL={destination}\n" if destination else ""
+    expected += ("" if migrated else old_default) + "# retain\n"
+    checked = []
+
+    def validate(staged):
+        checked.append(staged.read_text())
+        assert target.read_text() == original
+
+    monkeypatch.setattr(env_config, "_verify_staged_native_selection", validate)
+    env_config.update_settings(
+        {"REFLEXIO_URL": destination}, {"REFLEXIO_URL": [remote]}, target
+    )
+    assert target.read_text() == expected
+    assert checked == ([expected] if destination else [])
+
+
+def test_prepared_install_removes_default_before_validating_windows_runtime(
+    tmp_path, monkeypatch
+):
+    target = tmp_path / ".env"
+    original = b"REFLEXIO_RERANK_ENABLED=true\r\n# retained comment\r\n"
+    target.write_bytes(original)
+    monkeypatch.setattr(env_config, "CLAUDE_SMART_ENV_PATH", target)
+    staged = []
+
+    def verify(path):
+        assert target.read_bytes() == original
+        staged.append(path.read_bytes())
+        assert b"REFLEXIO_RERANK_ENABLED=" not in staged[-1]
+
+    monkeypatch.setattr(env_config, "_verify_staged_windows_embedding", verify)
+    env_config.publish_install(
+        {}, _install_snapshot(target), None, prepared=True, check_windows_embedding=True
+    )
+    assert staged == [target.read_bytes()]
+    assert b"# retained comment\r\n" in staged[0]
 
 
 @pytest.mark.parametrize("operation", ["upsert", "defaults", "install"])
@@ -1086,9 +1222,9 @@ def test_existing_sidecar_is_read_only_and_does_not_read_legacy_again(install_fi
     ],
 )
 def test_real_settings_owner_preparation_and_publication(
-    tmp_path, case, locked_owner_wheel
+    tmp_path, case, locked_owner_wheels
 ):
-    assert_real_settings_owner(tmp_path, case, locked_owner_wheel)
+    assert_real_settings_owner(tmp_path, case, locked_owner_wheels)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX missing-UV installer process")

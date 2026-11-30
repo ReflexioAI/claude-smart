@@ -22,14 +22,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(scope="module")
-def locked_owner_wheel():
+def locked_owner_wheels():
     lock = tomllib.loads((ROOT / "plugin/uv.lock").read_text(encoding="utf-8"))
-    package = next(item for item in lock["package"] if item["name"] == "filelock")
-    wheel = package["wheels"][0]
-    assert wheel["url"].startswith("https://")
-    with urllib.request.urlopen(wheel["url"], timeout=30) as response:  # noqa: S310 -- Committed HTTPS artifact.
-        data = response.read()
-    assert hashlib.sha256(data).hexdigest() == wheel["hash"].removeprefix("sha256:")
+    project = tomllib.loads(
+        (ROOT / "plugin/pyproject.toml").read_text(encoding="utf-8")
+    )
+    by_name = {package["name"]: package for package in lock["package"]}
+    wheels = {}
+    for name in project["dependency-groups"]["settings-owner"]:
+        wheel = by_name[name]["wheels"][0]
+        assert wheel["url"].startswith("https://")
+        with urllib.request.urlopen(wheel["url"], timeout=30) as response:  # noqa: S310 -- Committed HTTPS artifact.
+            data = response.read()
+        assert hashlib.sha256(data).hexdigest() == wheel["hash"].removeprefix("sha256:")
+        wheels[name] = (wheel["url"].rsplit("/", 1)[-1], data)
+    _, data = wheels["filelock"]
     changed = io.BytesIO()
     with (
         zipfile.ZipFile(io.BytesIO(data)) as source,
@@ -40,16 +47,17 @@ def locked_owner_wheel():
         target.comment = b"owned valid-archive hash mismatch"
     with zipfile.ZipFile(io.BytesIO(changed.getvalue())) as candidate:
         assert candidate.testzip() is None
-    return wheel["url"].rsplit("/", 1)[-1], data, changed.getvalue()
+    return wheels, changed.getvalue()
 
 
-def assert_real_settings_owner(tmp_path, case, wheel):
+def assert_real_settings_owner(tmp_path, case, locked_wheels):
     node = shutil.which("node")
     uv = shutil.which("uv")
     assert node and uv, (
         "Native publisher qualification requires the CI-provisioned Node and UV"
     )
-    name, good, changed = wheel
+    wheels, changed = locked_wheels
+    files = {name: (package, data) for package, (name, data) in wheels.items()}
     requested = threading.Event()
     release = threading.Event()
     authorized = []
@@ -65,15 +73,21 @@ def assert_real_settings_owner(tmp_path, case, wheel):
                 self.send_header("WWW-Authenticate", 'Basic realm="owned"')
                 self.end_headers()
                 return
-            if self.path.rstrip("/") == "/simple/filelock":
+            package = self.path.rstrip("/").removeprefix("/simple/")
+            filename = self.path.removeprefix("/files/")
+            if self.path.startswith("/simple/") and package in wheels:
+                name, _ = wheels[package]
                 data = f'<a href="/files/{name}">{name}</a>'.encode()
                 kind = "text/html"
-            elif self.path == "/files/" + name:
-                authorized.append(True)
-                requested.set()
-                if case in {"cancel", "timeout"}:
-                    assert release.wait(30), "Owned preparation was not released"
-                data = changed if case in {"bad-hash", "no-verify-hash"} else good
+            elif self.path.startswith("/files/") and filename in files:
+                package, data = files[filename]
+                if package == "filelock":
+                    authorized.append(True)
+                    requested.set()
+                    if case in {"cancel", "timeout"}:
+                        assert release.wait(30), "Owned preparation was not released"
+                    if case in {"bad-hash", "no-verify-hash"}:
+                        data = changed
                 kind = "application/octet-stream"
             else:
                 self.send_response(404)

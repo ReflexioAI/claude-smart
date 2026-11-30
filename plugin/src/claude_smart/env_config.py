@@ -77,6 +77,24 @@ def reflexio_url_is_remote(url: str) -> bool:
     return bool(url) and _LOCAL_REFLEXIO_URL_RE.fullmatch(url) is None
 
 
+def _uses_bundled_backend(url: str) -> bool:
+    """Match the backend hook's default URL and loopback ownership check."""
+    if not url or url in {
+        "http://localhost:8071",
+        "http://localhost:8071/",
+        "http://127.0.0.1:8071",
+        "http://127.0.0.1:8071/",
+    }:
+        return True
+    if reflexio_url_is_remote(url):
+        return False
+    authority = re.split(r"[/#?]", url.removeprefix("http://"), maxsplit=1)[0]
+    if ":" not in authority:
+        authority += ":80"
+    port = os.environ.get("BACKEND_PORT") or "8071"
+    return authority in {f"localhost:{port}", f"127.0.0.1:{port}"}
+
+
 def parse_env_line(line: str) -> tuple[str, str] | None:
     """Parse a simple dotenv ``KEY=value`` line.
 
@@ -182,7 +200,8 @@ def update_settings(
     an existing empty assignment remains present. Unrelated edits survive.
     Values travel on stdin to the prepared module, never command arguments.
     """
-    edit = _settings_editor(updates, expected)
+    edit_settings = _settings_editor(updates, expected)
+    entering_bundled = False
     validate_native = bool(
         updates.keys() & (RETIRED_LEARNING_ENVS | {NATIVE_MODEL_ENV})
     )
@@ -196,9 +215,19 @@ def update_settings(
         requested_url = updates[REFLEXIO_URL_ENV]
         if requested_url is None:
             requested_url = os.environ.get(REFLEXIO_URL_ENV, "")
+        entering_bundled = not _uses_bundled_backend(
+            previous_url
+        ) and _uses_bundled_backend(requested_url)
         validate_native |= reflexio_url_is_remote(
             previous_url
         ) and not reflexio_url_is_remote(requested_url)
+
+    def edit(existing: str) -> tuple[str | None, None]:
+        edited, result = edit_settings(existing)
+        if entering_bundled and edited is not None:
+            edited = _without_generated_reranker_default(edited)
+        return edited, result
+
     _edit_env_file(
         path or CLAUDE_SMART_ENV_PATH,
         edit,
@@ -484,13 +513,49 @@ def _composable_legacy_row(row: str) -> bool:
 
 
 def repair_bootstrap_env(path: Path | None = None) -> list[str]:
-    """Supply missing local defaults without selecting or changing a connection.
+    """Repair bundled defaults without selecting or changing a connection.
 
     Setup owns the URL, credentials, sharing and learning choices. Dependency
     repair preserves those decisions, including explicit empties and duplicates.
     Remote URL alone means attached mode, even when its credentials need repair.
     """
     return _edit_env_file(path or CLAUDE_SMART_ENV_PATH, _bootstrap_defaults)
+
+
+def _without_generated_reranker_default(existing: str) -> str:
+    """Remove the bundled SDK's former template row, retaining all other bytes."""
+    key = "REFLEXIO_RERANK_ENABLED"
+    row = re.compile(r"(?m)^REFLEXIO_RERANK_ENABLED=true(?:\r?\n|\Z)")
+    if row.search(existing.removeprefix("\ufeff")) is None:
+        return existing
+
+    # A physical line can be part of a quoted multiline value. Parse the
+    # prepared SDK's dotenv grammar before removing an actual setting.
+    from io import StringIO
+
+    from dotenv.parser import parse_stream
+
+    pos = int(existing.startswith("\ufeff"))
+    assignments = []
+    for entry in parse_stream(StringIO(existing[pos:])):
+        text = entry.original.string
+        if entry.key == key:
+            # Match what the SDK reads. The template row cannot be buried
+            # inside a different value, and ignored lines remain untouched.
+            found = row.search(text) if entry.value == "true" else None
+            assignments.append(
+                (pos + found.start(), pos + found.end()) if found else None
+            )
+        pos += len(text)
+    if len(assignments) != 1 or assignments[0] is None:
+        return existing
+    start, end = assignments[0]
+    # Keep a first-line BOM separate from the next key for readers that
+    # treat it as literal text. Preserve the removed line's newline style.
+    if start == 1 and existing.startswith("\ufeff"):
+        newline = "\r\n" if existing[:end].endswith("\r\n") else "\n"
+        return existing[:start] + newline + existing[end:]
+    return existing[:start] + existing[end:]
 
 
 def _bootstrap_defaults(existing: str) -> tuple[str | None, list[str]]:
@@ -501,6 +566,8 @@ def _bootstrap_defaults(existing: str) -> tuple[str | None, list[str]]:
     url = current.get(REFLEXIO_URL_ENV, os.environ.get(REFLEXIO_URL_ENV, ""))
     if reflexio_url_is_remote(url):
         return None, []
+    if _uses_bundled_backend(url):
+        existing = _without_generated_reranker_default(existing)
     additions = []
     added = []
     for comment, key, default in _LOCAL_DEFAULT_ENTRIES:

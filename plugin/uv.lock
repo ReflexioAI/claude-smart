@@ -546,6 +546,7 @@ source = { editable = "." }
 dependencies = [
     { name = "filelock" },
     { name = "psutil" },
+    { name = "python-dotenv" },
     { name = "reflexio-ai" },
 ]
 
@@ -556,12 +557,14 @@ dev = [
 ]
 settings-owner = [
     { name = "filelock" },
+    { name = "python-dotenv" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "filelock", specifier = ">=4.2.10" },
     { name = "psutil", specifier = ">=7.2.2" },
+    { name = "python-dotenv", specifier = ">=1.1.0" },
     { name = "reflexio-ai", specifier = ">=0.2.34" },
 ]
 
@@ -570,7 +573,10 @@ dev = [
     { name = "pytest", specifier = ">=9.0.3" },
     { name = "pytest-cov", specifier = ">=7.0.0" },
 ]
-settings-owner = [{ name = "filelock" }]
+settings-owner = [
+    { name = "filelock" },
+    { name = "python-dotenv" },
+]
 
 [[package]]
 name = "click"

@@ -9,6 +9,7 @@ import subprocess
 import venv
 from pathlib import Path
 
+import dotenv
 import filelock
 import pytest
 from claude_smart import env_config
@@ -30,8 +31,8 @@ def owner_python(tmp_path_factory):
             text=True,
         ).strip()
     )
-    # The publisher component deliberately needs only its package + filelock;
-    # no SDK/backend/provider installation can block repairing its settings.
+    # Install only the publisher and its small settings dependency set.
+    # Backend and provider imports must not gate a settings repair.
     package = Path(env_config.__file__).parent
     shutil.copytree(
         package, site / "claude_smart", ignore=shutil.ignore_patterns("__pycache__")
@@ -42,6 +43,11 @@ def owner_python(tmp_path_factory):
     )
     metadata = lock_package.parent / f"filelock-{filelock.__version__}.dist-info"
     shutil.copytree(metadata, site / metadata.name)
+    shutil.copytree(
+        Path(dotenv.__file__).parent,
+        site / "dotenv",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
     return python
 
 
