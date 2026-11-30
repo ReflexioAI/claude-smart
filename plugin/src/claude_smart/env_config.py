@@ -510,10 +510,10 @@ def _without_generated_reranker_default(existing: str) -> str:
     assignments = []
     for entry in parse_stream(StringIO(existing[pos:])):
         text = entry.original.string
-        if entry.error:
-            return existing
         if entry.key == key:
-            found = row.search(text)
+            # Match what the SDK reads. The template row cannot be buried
+            # inside a different value, and ignored lines remain untouched.
+            found = row.search(text) if entry.value == "true" else None
             assignments.append(
                 (pos + found.start(), pos + found.end()) if found else None
             )

@@ -139,6 +139,28 @@ def test_bootstrap_removes_only_the_generated_local_reranker_default(
     assert path.read_bytes() == result
 
 
+def test_bootstrap_repairs_generated_reranker_default_past_unparsed_lines(tmp_path):
+    target = tmp_path / ".env"
+    original = b"export -n LOCAL_SETTING\nCLAUDE_SMART_READ_ONLY=1\n"
+    original += b"REFLEXIO_ROW_LIMIT_INTERACTIONS=0\n"
+    target.write_bytes(original + b"REFLEXIO_RERANK_ENABLED=true\n")
+
+    env_config.repair_bootstrap_env(target)
+    assert target.read_bytes() == original
+
+
+def test_bootstrap_leaves_custom_multiline_reranker_assignment_intact(tmp_path):
+    target = tmp_path / ".env"
+    original = (
+        b"CLAUDE_SMART_READ_ONLY=1\nREFLEXIO_ROW_LIMIT_INTERACTIONS=0\n"
+        b"REFLEXIO_RERANK_ENABLED='custom\nREFLEXIO_RERANK_ENABLED=true\nvalue'\n"
+    )
+    target.write_bytes(original)
+
+    env_config.repair_bootstrap_env(target)
+    assert target.read_bytes() == original
+
+
 def test_prepared_install_removes_default_before_validating_windows_runtime(
     tmp_path, monkeypatch
 ):
