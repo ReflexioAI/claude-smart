@@ -3707,6 +3707,40 @@ function hookNodeDistributionHash(root) {
   return hash.digest("hex");
 }
 
+// cpSync creates directories through the process umask, so a strict umask
+// (077) would otherwise change the modes hookNodeDistributionHash covers.
+function copyDistributionModes(source, target) {
+  if (process.platform === "win32") return;
+  for (const name of readdirSync(source)) {
+    const from = join(source, name);
+    const entry = lstatSync(from);
+    const to = join(target, name);
+    // chmod follows links; the hash compares the copy against the source anyway.
+    if (entry.isSymbolicLink() || lstatSync(to).isSymbolicLink()) continue;
+    if (entry.isDirectory()) copyDistributionModes(from, to);
+    chmodSync(to, entry.mode & 0o777);
+  }
+}
+
+// A copied read-only directory would otherwise block removing a staging
+// copy that was never published.
+function removeStagedDistribution(path) {
+  if (!pathEntryExists(path)) return;
+  if (process.platform !== "win32") {
+    const unlock = (directory) => {
+      chmodSync(directory, 0o700);
+      for (const name of readdirSync(directory)) {
+        const child = join(directory, name);
+        if (lstatSync(child).isDirectory()) unlock(child);
+      }
+    };
+    try {
+      unlock(path);
+    } catch {}
+  }
+  rmSync(path, { recursive: true, force: true });
+}
+
 // Published hooks can outlive node/current. Pin the complete distribution so
 // an executable that uses relative libraries keeps the same layout.
 function pinHookNode(source) {
@@ -3742,6 +3776,7 @@ function pinHookNode(source) {
       mode: constants.COPYFILE_FICLONE,
       verbatimSymlinks: true,
     });
+    copyDistributionModes(root, staging);
     if (hookNodeDistributionHash(staging) !== digest)
       throw new Error("Private Node changed while preparing the Codex hook launcher; retry setup.");
     const probe = spawnSync(join(staging, nodePath), ["--version"], {
@@ -3759,7 +3794,7 @@ function pinHookNode(source) {
     }
     return verify();
   } finally {
-    rmSync(staging, { recursive: true, force: true });
+    removeStagedDistribution(staging);
   }
 }
 
@@ -4675,9 +4710,17 @@ function setCodexHookStates(states) {
   }
   if (next.trim()) next += "\n";
   for (const [key, currentHash] of entries.sort(([a], [b]) => a.localeCompare(b))) {
+    // Codex 0.170+ reports "<declaration>/<plugin content>" and trusts a hook
+    // only when the halves are stored apart, as its own /hooks approval does.
+    const split = currentHash.indexOf("/");
     next += `[hooks.state.${tomlDottedQuoted(key)}]\n`;
     next += "enabled = true\n";
-    next += `trusted_hash = "${currentHash}"\n\n`;
+    if (split < 0) {
+      next += `trusted_hash = "${currentHash}"\n\n`;
+    } else {
+      next += `trusted_hash = "${currentHash.slice(0, split)}"\n`;
+      next += `trusted_content_hash = "${currentHash.slice(split + 1)}"\n\n`;
+    }
   }
   mkdirSync(dirname(CODEX_CONFIG_PATH), { recursive: true });
   writeFileSync(CODEX_CONFIG_PATH, next.trimEnd() + "\n");
