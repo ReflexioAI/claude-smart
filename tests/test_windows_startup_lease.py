@@ -147,6 +147,53 @@ def test_windows_shell_owns_lease_after_acquisition_helper_exits(
                     pass
 
 
+def test_windows_legacy_launcher_recognizes_the_git_bash_owner(
+    tmp_path: Path, git_bash: str
+) -> None:
+    record = tmp_path / ".claude-smart" / "backend.start.lock"
+    record.mkdir(parents=True)
+    home = {**os.environ, "HOME": str(tmp_path)}
+    producer = r"""
+printf '%s\n' "$$" > "$HOME/.claude-smart/backend.start.lock/pid"
+printf 'recorded\n'
+read -r _
+"""
+    legacy_library = Path(__file__).resolve().parents[1] / "plugin/scripts/_lib.sh"
+    try_start = r"""
+. "$1"
+if ! claude_smart_service_lock backend; then exit 75; fi
+claude_smart_service_unlock backend
+"""
+    old = [
+        git_bash,
+        "--noprofile",
+        "--norc",
+        "-c",
+        try_start,
+        "legacy",
+        legacy_library.as_posix(),
+    ]
+    with _running([git_bash, "--noprofile", "--norc", "-c", producer], home) as (
+        owner,
+        frames,
+    ):
+        assert frames.get(timeout=15) == "recorded"
+        marker = (record / "pid").read_text().strip()
+        assert marker.isdecimal()
+        contention = subprocess.run(
+            old, env=home, capture_output=True, check=False, timeout=15
+        )
+        assert contention.returncode == 75, contention.stderr
+        assert (record / "pid").read_text().strip() == marker
+        owner.kill()
+        owner.wait(timeout=10)
+        recovered = subprocess.run(
+            old, env=home, capture_output=True, check=False, timeout=15
+        )
+        assert recovered.returncode == 0, recovered.stderr
+        assert not record.exists()
+
+
 def _windows_launcher_record(pid: int) -> dict[str, str] | None:
     """Read ownership evidence for the isolated launcher from the native inventory."""
     process = subprocess.run(
