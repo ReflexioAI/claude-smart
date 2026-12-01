@@ -3160,13 +3160,13 @@ async function fenceLegacyGuidedStarts(deadline) {
     writeGuidedRecord(receipt, legacyLauncherIdentity(backup));
 }
 
-// Shared locks belong to service scripts; the guide holds an exclusive one
-// from its last predecessor observation through the durable shutdown receipt.
+// A starter owns its service lease. Setup holds both, in this order, from
+// the predecessor observation through the durable shutdown receipt.
 function guidedServiceCutover() {
-  let release;
+  const releases = [];
 
-  function tryAcquire(root) {
-    const path = join(realpathSync(GUIDED_RUNTIME_DIR), "service-cutover.lease");
+  function tryAcquire(root, service) {
+    const path = join(realpathSync(CLAUDE_SMART_STATE_DIR), `${service}.start.lease`);
     if (pathEntryExists(path) && !lstatSync(path).isFile())
       throw new Error("The guided service cutover lease is not a regular file");
     const scripts = join(PACKAGE_ROOT, "plugin", "scripts");
@@ -3220,19 +3220,31 @@ function guidedServiceCutover() {
 
   return {
     async hold(root) {
-      if (release) return;
+      if (releases.length) return;
       const deadline = Date.now() + PLUGIN_SERVICE_TIMEOUT_MS;
-      while (!(release = tryAcquire(root))) {
-        if (Date.now() >= deadline)
-          throw new Error("Guided services are still starting. Wait for those hooks to finish, then rerun setup.");
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      try {
+        for (const service of ["backend", "dashboard"]) {
+          let release;
+          while (!(release = tryAcquire(root, service))) {
+            if (Date.now() >= deadline)
+              throw new Error("Guided services are still starting. Wait for those hooks to finish, then rerun setup.");
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          releases.push(release);
+        }
+        await fenceLegacyGuidedStarts(deadline);
+      } catch (error) {
+        this.release();
+        throw error;
       }
-      await fenceLegacyGuidedStarts(deadline);
     },
     release() {
-      if (!release) return;
-      release();
-      release = undefined;
+      // The second lease must be closed even if the first helper reports an error.
+      try {
+        releases.pop()?.();
+      } finally {
+        releases.pop()?.();
+      }
     },
   };
 }

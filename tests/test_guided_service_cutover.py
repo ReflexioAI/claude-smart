@@ -30,7 +30,7 @@ lines.on("line", async (command) => {
 """
 HOOK = """
 . "$1/scripts/_lib.sh"
-claude_smart_admit_guided_service_start "$1" || exit $?
+claude_smart_admit_guided_service_start "$1" "$2" || exit $?
 printf 'admitted\\n'
 read -r _
 """
@@ -115,19 +115,29 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
         str(REPO_ROOT / "bin/claude-smart.js"),
         str(root.parent / "missing-python"),
     ]
-    hook = [bash, "-c", HOOK, "hook", root.as_posix()]
+    hook = [bash, "-c", HOOK, "hook", root.as_posix(), "backend"]
+    dashboard_hook = [*hook[:-1], "dashboard"]
 
     with running(guide, env) as (controller, guide_messages):
         assert guide_messages.get(timeout=20) == "prepared"
         with (
             running(hook, env) as (backend, backend_messages),
-            running(hook, env) as (dashboard, dashboard_messages),
+            running(dashboard_hook, env) as (dashboard, dashboard_messages),
         ):
             assert (
                 backend_messages.get(timeout=20)
                 == dashboard_messages.get(timeout=20)
                 == "admitted"
             )
+            duplicate = subprocess.run(
+                hook,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=False,
+                timeout=20,
+            )
+            assert duplicate.returncode == 75 and not duplicate.stdout
             send(controller, "hold")
             with pytest.raises(Empty):
                 guide_messages.get(timeout=0.25)
@@ -340,7 +350,8 @@ def test_retained_guided_service_uses_account_and_selected_runtime(
     (current / "scripts" / launcher).write_bytes(
         b'root="$(cd "$(dirname "$0")/.." && pwd -P)"\n'
         b'. "$root/scripts/_lib.sh"\n'
-        b'if claude_smart_admit_guided_service_start "$root"; then\n'
+        b'service="${0##*/}"; service="${service%-service.sh}"\n'
+        b'if claude_smart_admit_guided_service_start "$root" "$service"; then\n'
         b'    basename "$(dirname "$root")" > "$HOME/service-generation"\n'
         b'    node -p \'require("node:os").homedir()\' > "$HOME/service-native-home"\n'
         b"fi\n"

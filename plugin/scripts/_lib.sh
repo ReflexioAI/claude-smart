@@ -834,7 +834,7 @@ claude_smart_route_guided_service() {
 # Only a prepared generation under this account's guided runtime directory
 # participates. Standalone and historical package copies keep their protocol.
 claude_smart_admit_guided_service_start() {
-  local root="$1" state generation runtime_path account_path lease id helper windows_pid status python
+  local root="$1" service="$2" state generation runtime_path account_path lease id helper windows_pid status python
   state="$HOME/.claude-smart/guided-runtimes"
   [[ -e "$root/guide-service-cutover" || -L "$root/guide-service-cutover" ]] || return 0
   [ -f "$root/guide-prepared-runtime" ] && [ -d "$state" ] || return 1
@@ -844,7 +844,7 @@ claude_smart_admit_guided_service_start() {
   id="${generation##*/}"
   [[ "$generation" == "$account_path/$id" && "$id" =~ ^runtime-[A-Za-z0-9]{6}$ ]] || return 1
   [ "$(<"$root/guide-prepared-runtime")" = "$id" ] || return 1
-  lease="$account_path/service-cutover.lease"
+  lease="$HOME/.claude-smart/$service.start.lease"
   [ ! -L "$lease" ] || return 1
   if claude_smart_is_windows; then
     windows_pid="$(ps -p "$$" | awk 'NR==2 {print $4}')"
@@ -852,13 +852,13 @@ claude_smart_admit_guided_service_start() {
     helper="$(claude_smart_to_windows_path "$root/scripts/service-cutover-lock.ps1")" || return 1
     lease="$(claude_smart_to_windows_path "$lease")" || return 1
     MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-      -File "$helper" -LeasePath "$lease" -OwnerPid "$windows_pid" -Mode Shared >/dev/null || return $?
+      -File "$helper" -LeasePath "$lease" -OwnerPid "$windows_pid" -Mode Exclusive >/dev/null || return $?
   else
     # The actual service script owns fd 9. Its detacher closes that fd
     # permanently before starting a long-lived child.
     exec 9<>"$lease" || return 1
     python="$root/.venv/bin/python"
-    "$python" -I "$root/scripts/service-cutover-flock.py" shared 9 || {
+    "$python" -I "$root/scripts/service-cutover-flock.py" exclusive 9 || {
       status=$?
       exec 9>&-
       return "$status"
