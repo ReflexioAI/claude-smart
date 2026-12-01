@@ -38,7 +38,12 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
         scripts = root / "scripts"
         scripts.mkdir(parents=True)
         (root / "pyproject.toml").touch()
-        for name in ("codex-hook.js", "guided-command.sh", "_lib.sh"):
+        for name in (
+            "codex-hook.js",
+            "guided-command.sh",
+            "_lib.sh",
+            "guided-service-state.sh",
+        ):
             shutil.copy2(REPO_ROOT / "plugin/scripts" / name, scripts / name)
         (scripts / script).write_bytes(
             PRIVATE_PROBE

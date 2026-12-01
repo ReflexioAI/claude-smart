@@ -1429,7 +1429,9 @@ def _fake_claude_code_package(tmp_path: Path, smart_install: str) -> Path:
     _copy_prepared_policy_owner(package_root / "plugin")
     for name in (
         "guided-command.sh",
+        "guided-legacy-service-entry.sh",
         "guided-legacy-service.sh",
+        "guided-service-state.sh",
         "service-cutover-flock.py",
         "service-cutover-lock.ps1",
     ):

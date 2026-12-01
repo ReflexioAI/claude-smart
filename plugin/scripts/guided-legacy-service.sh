@@ -48,6 +48,8 @@ fi
 [[ -f "$state/selected" && ! -L "$state/selected" ]] || skip_start
 selected="$(<"$state/selected")"
 [[ "$selected" =~ ^runtime-[A-Za-z0-9]{6}$ ]] || skip_start
+. "$bridge/guided-service-state.sh" || skip_start
+claude_smart_guided_predecessor_drained "$state" "$selected" || skip_start
 generation="${here%/plugin/scripts}"
 if [[ "${generation##*/}" == "$selected" ]]; then
     # Keep the real lease owner and preserve the historical script's $0.

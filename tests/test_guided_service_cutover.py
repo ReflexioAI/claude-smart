@@ -1,5 +1,6 @@
 """The installer excludes new starts while switching guided runtimes."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -84,7 +85,12 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
     root = state / "runtime-Probe1/plugin"
     scripts = root / "scripts"
     scripts.mkdir(parents=True)
-    for name in ("_lib.sh", "service-cutover-flock.py", "service-cutover-lock.ps1"):
+    for name in (
+        "_lib.sh",
+        "service-cutover-flock.py",
+        "service-cutover-lock.ps1",
+        "guided-service-state.sh",
+    ):
         shutil.copyfile(REPO_ROOT / "plugin/scripts" / name, scripts / name)
     if os.name != "nt":
         python = root / ".venv/bin/python"
@@ -145,6 +151,19 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
         )
         assert stale.returncode == 1 and not stale.stdout
         (state / "selected").write_text(root.parent.name)
+        (state / "pending-shutdown.json").write_text(
+            json.dumps({"id": root.parent.name, "root": str(root.parent / "prior")})
+        )
+        pending = subprocess.run(
+            hook,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=20,
+        )
+        assert pending.returncode == 1 and not pending.stdout
+        (state / "pending-startup").write_text(root.parent.name)
         with running(hook, env) as (successor, successor_messages):
             assert successor_messages.get(timeout=20) == "admitted"
             send(successor, "finish")
@@ -182,6 +201,17 @@ def test_cutover_drains_cached_legacy_launcher(tmp_path: Path, service: str) -> 
     (successor / "scripts" / name).write_bytes(b'printf "successor\\n"\n')
     hook = [bash, legacy.as_posix(), "start"]
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "BASH": bash}
+    if os.name != "nt":
+        lsof = shutil.which("lsof")
+        inspect_bin = home / "inspect-bin"
+        inspect_bin.mkdir()
+        inspect = inspect_bin / "lsof"
+        inspect.write_text(
+            '#!/bin/sh\n[ ! -f "$HOME/disable-drain-tool" ] || exit 9\n'
+            f'exec "{lsof}" "$@"\n'
+        )
+        inspect.chmod(0o755)
+        env["PATH"] = str(inspect_bin) + os.pathsep + env["PATH"]
     guide = [
         node,
         "-e",
@@ -207,8 +237,15 @@ def test_cutover_drains_cached_legacy_launcher(tmp_path: Path, service: str) -> 
                 b'{"continue":true}'
             ]
             selection.write_text(successor.parent.name)
+            (state / "pending-shutdown.json").write_text(
+                json.dumps({"id": successor.parent.name, "root": str(prior)})
+            )
             send(controller, "release")
             assert guide_messages.get(timeout=20) == "released"
+            assert subprocess.check_output(hook, env=env, timeout=20).splitlines() == [
+                b'{"continue":true}'
+            ]
+            (state / "pending-startup").write_text(successor.parent.name)
             assert subprocess.check_output(hook, env=env, timeout=20).splitlines() == [
                 b"successor"
             ]
@@ -223,3 +260,18 @@ def test_cutover_drains_cached_legacy_launcher(tmp_path: Path, service: str) -> 
                 b"legacy-open",
                 b"legacy-done",
             ]
+            # Updating the managed implementation leaves the cached entrypoint
+            # and its original drain receipt intact.
+            cached_entry = legacy.read_bytes()
+            implementation = state / "legacy-bridge/launch.sh"
+            implementation.write_bytes(b"# Existing lease-aware implementation\n")
+            (home / "disable-drain-tool").touch()
+            send(controller, "hold")
+            assert guide_messages.get(timeout=20) == "held"
+            assert (
+                implementation.read_bytes()
+                == (REPO_ROOT / "plugin/scripts/guided-legacy-service.sh").read_bytes()
+            )
+            assert legacy.read_bytes() == cached_entry
+            send(controller, "release")
+            assert guide_messages.get(timeout=20) == "released"

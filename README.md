@@ -203,8 +203,9 @@ Guided Claude Code and Codex service-start hooks resolve the selected runtime
 when they run. During a runtime switch, setup waits for in-flight guided
 starts and pauses new guided starts until the predecessor has stopped.
 During the upgrade, cached launcher paths in older prepared account runtimes
-are updated so they follow the current selection. Hooks can retry a selected
-runtime that is waiting for readiness.
+are updated so they follow the current selection. The first migration of
+these paths uses `lsof` on macOS and Linux to confirm that earlier invocations
+have finished. Hooks can retry a selected runtime that is waiting for readiness.
 If setup stops after selecting a prepared runtime, the next setup resumes
 starting its services before preparing another replacement. Setup retains that
 startup record until the configured local services answer their readiness probes,

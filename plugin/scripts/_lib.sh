@@ -831,7 +831,9 @@ claude_smart_admit_guided_service_start() {
       return "$status"
     }
   fi
-  [ -f "$state/selected" ] && [ ! -L "$state/selected" ] && [ "$(<"$state/selected")" = "$id" ]
+  [ -f "$state/selected" ] && [ ! -L "$state/selected" ] && [ "$(<"$state/selected")" = "$id" ] || return 1
+  . "$root/scripts/guided-service-state.sh" || return 1
+  claude_smart_guided_predecessor_drained "$state" "$id"
 }
 
 claude_smart_service_lock_stale_seconds() {
