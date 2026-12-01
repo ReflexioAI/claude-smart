@@ -1,6 +1,7 @@
 """Exercise legacy PID publication failure boundaries."""
 
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -198,7 +199,6 @@ def test_launcher_keeps_cold_start_available_without_python(
         "sleep",
         "nohup",
         "env",
-        "ln",
         "mktemp",
     ):
         executable = shutil.which(name)
@@ -386,8 +386,47 @@ claude_smart_service_lock dashboard "$root" || {
         timeout=35,
     )
     trace = tmp_path / "forwarding-trace"
-    assert result.returncode == 0, (
-        result,
-        trace.read_text()[-9000:] if trace.exists() else "",
-    )
+    if result.returncode != 0:
+        print(trace.read_text()[-9000:] if trace.exists() else "No trace was created")
+        pytest.fail(
+            f"Node service launch exited {result.returncode}: {result.stderr!r}"
+        )
     assert (tmp_path / "started").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="exercises the POSIX command observer")
+def test_guided_start_through_cached_claude_shell_command(tmp_path):
+    home = tmp_path.resolve()
+    state = home / ".claude-smart/guided-runtimes"
+    package = state / "runtime-AbCd12/plugin"
+    scripts = package / "scripts"
+    scripts.mkdir(parents=True)
+    (state / "selected").write_text("runtime-AbCd12")
+    for name in (
+        "_lib.sh",
+        "guided-command.sh",
+        "guided-service-state.sh",
+        "service-start-compat.sh",
+        "service-cutover-flock.py",
+    ):
+        shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+    (scripts / "backend-service.sh").write_text(
+        'root="$(cd "$(dirname "$0")/.." && pwd -P)"\n'
+        '. "$root/scripts/_lib.sh"\n'
+        'claude_smart_admit_service_start "$root" backend || exit $?\n'
+        'claude_smart_service_lock backend "$root" || exit $?\n'
+        ': > "$HOME/started"\n'
+    )
+    cached = (
+        f"HOME={shlex.quote(str(home))} /bin/bash "
+        f"{shlex.quote(str(scripts / 'guided-command.sh'))} backend-service.sh start"
+    )
+    result = subprocess.run(
+        ["/bin/bash", "-c", f"{cached}; exit $?"],
+        env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)},
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result
+    assert (home / "started").is_file()

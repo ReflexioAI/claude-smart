@@ -873,7 +873,7 @@ claude_smart_admit_service_start() {
 }
 
 claude_smart_service_lock() {
-  local name="$1" root="$2" state="$HOME/.claude-smart" staging status=0
+  local name="$1" root="$2" state="${3:-$HOME/.claude-smart}" staging status=0
   . "$root/scripts/service-start-compat.sh" || return 75
   staging="$(mktemp -d "$state/.$name-start.XXXXXX")" || return 75
   claude_smart_publish_start_record "$name" "$root" "$state/$name.start.lock" "$staging" || status=$?
@@ -882,8 +882,8 @@ claude_smart_service_lock() {
 }
 
 claude_smart_service_unlock() {
-  name="$1"
-  lock_dir="$HOME/.claude-smart/$name.start.lock"
+  local name="$1" state="${2:-$HOME/.claude-smart}" lock_dir pid_file lock_pid
+  lock_dir="$state/$name.start.lock"
   pid_file="$lock_dir/pid"
   [ -d "$lock_dir" ] || return 0
   lock_pid="$(cat "$pid_file" 2>/dev/null || true)"

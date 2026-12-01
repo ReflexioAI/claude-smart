@@ -446,7 +446,17 @@ printf 'legacy-held\n'
 read -r _
 """
     )
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "BASH": bash}
+    legacy_home = home
+    if os.name == "nt":
+        legacy_home = home / "inherited Git Bash home"
+        (legacy_home / ".claude-smart").mkdir(parents=True)
+    legacy_state = legacy_home / ".claude-smart"
+    env = {
+        **os.environ,
+        "HOME": str(legacy_home),
+        "USERPROFILE": str(home),
+        "BASH": bash,
+    }
     old = [bash, script.as_posix(), "start"]
     guide = [
         node,
@@ -465,14 +475,31 @@ read -r _
             send(older, "finish")
             assert older.wait(timeout=8) == 0
         assert guide_messages.get(timeout=30) == "held"
-        assert (state / "backend.start.lock/pid").read_text().strip().isdigit()
-        assert (state / "dashboard.start.lock/pid").read_text().strip().isdigit()
+        for directory in {state, legacy_state}:
+            assert (directory / "backend.start.lock/pid").read_text().strip().isdigit()
+            assert (
+                (directory / "dashboard.start.lock/pid").read_text().strip().isdigit()
+            )
+        current = subprocess.run(
+            [
+                bash,
+                "-c",
+                '. "$1/scripts/_lib.sh"; claude_smart_admit_service_start "$1" backend',
+                "current",
+                (REPO_ROOT / "plugin").as_posix(),
+            ],
+            env=env,
+            capture_output=True,
+            timeout=15,
+        )
+        assert current.returncode == 75, current
         late = subprocess.run(
             old, env=env, input=b"finish\n", capture_output=True, timeout=10
         )
         assert late.returncode == 75 and not late.stdout
         send(controller, "release")
         assert guide_messages.get(timeout=15) == "released"
+        assert not (legacy_state / "backend.start.lock").exists()
         resumed = subprocess.run(
             old, env=env, input=b"finish\n", capture_output=True, timeout=10
         )

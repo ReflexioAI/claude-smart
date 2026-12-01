@@ -12,11 +12,15 @@ claude_smart_start_observation_clear() {
   fi
   processes="$(exec /bin/ps -ww -U "$UID" -o pid= -o stat= -o args=)" || return 75
   local launcher="(^|[/[:space:]])$role-service[.]sh([[:space:]]|$)"
+  local forwarder="^([^[:space:]]*/)?bash[[:space:]]+-c[[:space:]].*guided-command[.]sh['\"]?[[:space:]]+$role-service[.]sh[[:space:]]+start([[:space:];]|$)"
   while read -r pid status args; do
     [[ "$pid" =~ ^[1-9][0-9]*$ && -n "$status" ]] || return 75
     if [ "$pid" = "$$" ]; then
       owner_seen=true
     elif [[ "$status" != Z* && ( -z "$args" || "$args" =~ $launcher ) ]]; then
+      # Cached Claude hooks may keep their command shell as our direct
+      # parent. It runs the dispatcher rather than acquiring a service lock.
+      if [[ "$pid" = "$PPID" && "$args" =~ $forwarder ]]; then continue; fi
       return 75
     fi
   done <<< "$processes"
@@ -73,7 +77,6 @@ claude_smart_publish_start_record() {
     pid="${before##*:}"
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 75; fi
   fi
-  printf '%s\n' "$$" > "$staging/pid" || return 75
   latest="$(claude_smart_start_record_snapshot "$lock")" || return 75
   [ "$latest" = "$before" ] || return 75
   if [ "$before" != absent ]; then
@@ -88,9 +91,11 @@ claude_smart_publish_start_record() {
   fi
   mkdir "$lock" 2>/dev/null || return 75
   owner_identity="$(claude_smart_start_file_identity "$lock")" || return 75
-  # Publish the complete PID without overwriting an older caller's record.
-  ln "$staging/pid" "$lock/pid" 2>/dev/null || return 75
-  pid_identity="$(claude_smart_start_file_identity "$staging/pid")" || return 75
+  # Do not overwrite an earlier writer. An interruption after the open
+  # leaves the recoverable empty PID record that earlier scripts also use.
+  [[ ! -e "$lock/pid" && ! -L "$lock/pid" ]] || return 75
+  ( set -C; printf '%s\n' "$$" > "$lock/pid" ) 2>/dev/null || return 75
+  pid_identity="$(claude_smart_start_file_identity "$lock/pid")" || return 75
   claude_smart_wait_for_start_observation "$role" "$root" || return 75
   latest="$(claude_smart_start_record_snapshot "$lock")" || return 75
   [ "$latest" = "$owner_identity:$$" ] || return 75

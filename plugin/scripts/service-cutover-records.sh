@@ -5,12 +5,25 @@ set -eu
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 . "$root/scripts/_lib.sh"
 
+states=()
+for state; do
+    if claude_smart_is_windows; then
+        state="$(cygpath -u -- "$state")"
+    fi
+    states+=("$state")
+done
+
 cleanup() {
-    claude_smart_service_unlock dashboard
-    claude_smart_service_unlock backend
+    local state
+    for state in "${states[@]}"; do
+        claude_smart_service_unlock dashboard "$state"
+        claude_smart_service_unlock backend "$state"
+    done
 }
 trap cleanup EXIT
-claude_smart_service_lock backend "$root"
-claude_smart_service_lock dashboard "$root"
+for state in "${states[@]}"; do
+    claude_smart_service_lock backend "$root" "$state"
+    claude_smart_service_lock dashboard "$root" "$state"
+done
 printf 'held\n'
 IFS= read -r _ || true

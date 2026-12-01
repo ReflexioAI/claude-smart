@@ -3160,13 +3160,33 @@ async function fenceLegacyGuidedStarts(deadline) {
     writeGuidedRecord(receipt, legacyLauncherIdentity(backup));
 }
 
+function serviceCutoverStateDirectories(bash) {
+  const canonical = realpathSync(CLAUDE_SMART_STATE_DIR);
+  const inherited = process.env.HOME;
+  if (!isWindows() || !inherited ||
+      windowsPathText(inherited) === windowsPathText(homedir())) return [canonical];
+  // The previous launcher may have used an MSYS home such as /c/Users/...
+  // Node must resolve it through the same shell before opening its locks.
+  const result = spawnSync(bash, ["--noprofile", "--norc", "-c",
+    'if [ -d "$HOME" ]; then cd "$HOME" && cygpath -aw "$(pwd -P)"; fi',
+  ], { env: runtimeEnv(), encoding: "utf8", windowsHide: true, timeout: PLUGIN_SERVICE_TIMEOUT_MS });
+  if (result.error || result.status !== 0)
+    throw result.error || new Error("Could not resolve inherited Git Bash service state");
+  const home = result.stdout.trim();
+  if (!home) return [canonical];
+  if (!isAbsolute(home)) throw new Error("Invalid inherited Git Bash home");
+  const previous = join(home, ".claude-smart");
+  mkdirSync(previous, { recursive: true, mode: 0o700 });
+  const resolved = realpathSync(previous);
+  if (windowsPathText(resolved) === windowsPathText(canonical)) return [canonical];
+  return [canonical, resolved].sort((a, b) => windowsPathText(a) < windowsPathText(b) ? -1 : 1);
+}
+
 // A Bash child owns the PID records that earlier standalone scripts recognize.
-async function holdLegacyStartRecords(deadline) {
-  const bash = resolveUsableBash();
-  if (!bash) throw new Error("Bash is required to coordinate the previous service startup");
+async function holdLegacyStartRecords(bash, states, deadline) {
   const script = join(PACKAGE_ROOT, "plugin", "scripts", "service-cutover-records.sh");
   while (Date.now() < deadline) {
-    const child = spawn(bash, [script], {
+    const child = spawn(bash, [script, ...states], {
       env: { ...runtimeEnv(), HOME: homedir() },
       stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true,
@@ -3267,11 +3287,13 @@ function guidedServiceCutover() {
       if (releases.length) return;
       const deadline = Date.now() + PLUGIN_SERVICE_TIMEOUT_MS;
       try {
-        const state = realpathSync(CLAUDE_SMART_STATE_DIR);
+        const bash = resolveUsableBash();
+        if (!bash) throw new Error("Bash is required to coordinate the previous service startup");
+        const states = serviceCutoverStateDirectories(bash);
         const paths = [
           join(realpathSync(GUIDED_RUNTIME_DIR), "service-cutover.lease"),
-          join(state, "backend.start.lease"),
-          join(state, "dashboard.start.lease"),
+          ...states.flatMap((state) =>
+            [join(state, "backend.start.lease"), join(state, "dashboard.start.lease")]),
         ];
         for (const path of paths) {
           let release;
@@ -3283,7 +3305,7 @@ function guidedServiceCutover() {
           releases.push(release);
         }
         await fenceLegacyGuidedStarts(deadline);
-        releases.push(await holdLegacyStartRecords(deadline));
+        releases.push(await holdLegacyStartRecords(bash, states, deadline));
       } catch (error) {
         await this.release();
         throw error;
