@@ -374,6 +374,15 @@ test("settings failure detail keeps status and fixed messages, never stderr valu
     settingsFailureDetail({ code: 1, stderr: `Traceback (most recent call last):\n${secret} spilled: x` }),
     "exit 1, Python traceback",
   );
+  // A multiline message can end in an identifier-shaped value.
+  assert.equal(
+    settingsFailureDetail({ code: 1, stderr: `Traceback (most recent call last):\nValueError: bad value\nskLiveToken123` }),
+    "exit 1, Python ValueError",
+  );
+  assert.equal(
+    settingsFailureDetail({ code: 1, stderr: "Traceback (most recent call last):\nskLiveToken123" }),
+    "exit 1, Python traceback",
+  );
   const fixed = "Cannot update settings; check file access and single-line UTF-8 values.";
   assert.equal(settingsFailureDetail({ code: 1, stderr: `noise\r\n${fixed}\r\n` }), `exit 1, ${fixed}`);
   assert.equal(

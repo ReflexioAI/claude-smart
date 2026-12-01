@@ -2233,6 +2233,13 @@ const SETTINGS_OWNER_MESSAGES = new Set([
   "Native learning target failed prepared SDK validation; settings were not saved.",
 ]);
 const SETTINGS_STDERR_TAIL = 4096;
+// Exception types a traceback may name; any other text is reported generically.
+const SETTINGS_EXCEPTION_TYPES = new Set([
+  "AttributeError", "FileNotFoundError", "ImportError", "IsADirectoryError",
+  "json.decoder.JSONDecodeError", "KeyError", "ModuleNotFoundError", "NotADirectoryError",
+  "OSError", "PermissionError", "RuntimeError", "TimeoutError", "TypeError",
+  "UnicodeDecodeError", "UnicodeEncodeError", "ValueError",
+]);
 
 // A settings process can print values (a traceback's exception message, a uv
 // index URL), so its stderr is never copied. The diagnosis keeps the exit
@@ -2241,8 +2248,10 @@ function settingsFailureDetail({ code, signal, stderr = "" }) {
   const parts = [signal ? `signal ${signal}` : `exit ${code}`];
   const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (stderr.includes("Traceback (most recent call last):")) {
-    const type = lines.at(-1)?.split(":", 1)[0];
-    parts.push(/^[A-Za-z_][\w.]{0,120}$/.test(type ?? "") ? `Python ${type}` : "Python traceback");
+    // A message may span lines, so no line is trusted to be the type: only a
+    // known name before the colon is reported.
+    const type = lines.findLast((line) => SETTINGS_EXCEPTION_TYPES.has(line.split(":", 1)[0]));
+    parts.push(type ? `Python ${type.split(":", 1)[0]}` : "Python traceback");
   } else {
     const fixed = lines.findLast((line) => SETTINGS_OWNER_MESSAGES.has(line));
     if (fixed) parts.push(fixed);
