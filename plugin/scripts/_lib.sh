@@ -670,6 +670,12 @@ claude_smart_append_capped_log() {
 # hangs on "running SessionStart hooks" forever. The hook's own timeout does
 # not save it -- the hook's shell has already exited while the daemon holds
 # the fds.
+#
+# On POSIX, fd 9 is closed for the same reason: smart-install.sh holds its
+# install lock through `flock 9` while it starts services, and a daemon that
+# inherits the fd keeps that lock after the installer exits, so every later
+# install waits on it forever. (Windows has no flock; the pid-file lock there
+# opens no fd.)
 _claude_smart_spawn_posix() {
   if command -v setsid >/dev/null 2>&1; then
     setsid nohup "$@" < /dev/null &
@@ -693,9 +699,9 @@ claude_smart_spawn_detached() {
   # `$!` is a shell-global "most recent background pid", so it survives the
   # extra function layer and callers can still read it after this returns.
   if [ "${CLAUDE_SMART_SPAWN_KEEP_OUTPUT:-}" = "1" ]; then
-    _claude_smart_spawn_posix "$@"
+    _claude_smart_spawn_posix "$@" 9>&-
   else
-    _claude_smart_spawn_posix "$@" > /dev/null 2>&1
+    _claude_smart_spawn_posix "$@" > /dev/null 2>&1 9>&-
   fi
 }
 
