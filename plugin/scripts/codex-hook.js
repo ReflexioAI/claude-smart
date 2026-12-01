@@ -317,7 +317,10 @@ function startInstallerDetached(root, reason) {
 function runServiceScript(root, scriptName, action, logName) {
   trimLog(path.join(STATE_DIR, logName));
   const bash = bashPath();
-  const script = path.join(root, "scripts", scriptName);
+  const guided = process.argv.includes("--guided-service");
+  const script = guided
+    ? path.join(root, "scripts", "guided-command.sh")
+    : path.join(root, "scripts", scriptName);
   if (!bash || !fs.existsSync(script)) {
     appendLog(
       logName,
@@ -333,7 +336,8 @@ function runServiceScript(root, scriptName, action, logName) {
     return 0;
   }
   // Codex owns the hook deadline and terminates the foreground process tree.
-  const result = spawnSync(bash, [script, action], {
+  const args = guided ? [script, scriptName, action] : [script, action];
+  const result = spawnSync(bash, args, {
     cwd: root,
     env: {
       ...process.env,
