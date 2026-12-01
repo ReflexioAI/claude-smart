@@ -30,11 +30,11 @@ if [ "$1" = crash ]; then
     sleep 60 < /dev/null > /dev/null 2>&1 &
     printf 'child %s\n' "$(windows_pid "$!")"
 fi
-read -r action
-if [ "$action" = release ]; then
+read -r _
+if [ "$1" = release ]; then
     lease -OwnerPid "$owner" -ReleaseHandle "$handle"
     printf 'released\n'
-    read -r action
+    read -r _
 fi
 """
 
