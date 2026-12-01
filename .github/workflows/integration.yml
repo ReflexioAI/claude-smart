@@ -30,6 +30,9 @@ jobs:
           make check-locked-project-version
           make check-standalone-lock
 
+      - name: Probe Linux cached launcher drain
+        run: python tests/fixtures/posix-service-launcher-drain.py
+
   pytest:
     name: pytest suite
     runs-on: ubuntu-latest
@@ -110,6 +113,10 @@ jobs:
         env:
           PYTHONPATH: plugin/src
         run: uv run --no-project --with pytest --with 'filelock>=4.2.10' python -m pytest tests/test_cli_restart.py -k 'resolve_bash or resolve_npm or windows' -q -o addopts=
+
+      - name: Probe macOS cached launcher drain
+        if: runner.os == 'macOS'
+        run: python tests/fixtures/posix-service-launcher-drain.py
 
       - name: Probe Windows startup lease ownership
         if: runner.os == 'Windows'
