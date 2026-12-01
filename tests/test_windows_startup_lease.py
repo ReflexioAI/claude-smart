@@ -39,13 +39,32 @@ fi
 """
 
 
-@pytest.mark.parametrize("action", ("release", "crash"))
-def test_windows_shell_owns_lease_after_acquisition_helper_exits(
-    tmp_path: Path, action: str
-) -> None:
+@pytest.fixture
+def git_bash() -> str:
     bash = os.environ.get("CS_LEASE_TEST_BASH")
     if not bash:
         pytest.skip("requires the native Git Bash path used by integration CI")
+    return bash
+
+
+def _stdout_frames(process: subprocess.Popen[str]) -> Queue[str]:
+    stdout = process.stdout
+    assert stdout is not None
+    output: Queue[str] = Queue()
+
+    def read_frames() -> None:
+        for line in stdout:
+            output.put(line.strip())
+        output.put("<eof>")
+
+    Thread(target=read_frames, daemon=True).start()
+    return output
+
+
+@pytest.mark.parametrize("action", ("release", "crash"))
+def test_windows_shell_owns_lease_after_acquisition_helper_exits(
+    tmp_path: Path, git_bash: str, action: str
+) -> None:
     lock_path = tmp_path / "startup lease"
     env = {
         **os.environ,
@@ -71,23 +90,14 @@ def test_windows_shell_owns_lease_after_acquisition_helper_exits(
         )
 
     with subprocess.Popen(
-        [bash, "--noprofile", "--norc", "-c", _OWNER, "owner", action],
+        [git_bash, "--noprofile", "--norc", "-c", _OWNER, "owner", action],
         env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     ) as owner:
-        stdout = owner.stdout
-        assert stdout is not None
         assert owner.stdin is not None
-        output: Queue[str] = Queue()
-
-        def read_frames() -> None:
-            for line in stdout:
-                output.put(line.strip())
-            output.put("<eof>")
-
-        Thread(target=read_frames, daemon=True).start()
+        output = _stdout_frames(owner)
         child = None
         try:
             assert output.get(timeout=25) == f"held {owner.pid}"
@@ -130,3 +140,33 @@ def test_windows_shell_owns_lease_after_acquisition_helper_exits(
                     os.kill(child, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
+
+
+def test_windows_cached_launcher_replacement_preserves_in_flight_code(
+    tmp_path: Path, git_bash: str
+) -> None:
+    launcher = tmp_path / "backend-service.sh"
+    launcher.write_bytes(b"printf 'old-open\n'\nread -r _\nprintf 'old-code\n'\n")
+    cached = [git_bash, "--noprofile", "--norc", launcher.as_posix(), "start"]
+    with subprocess.Popen(
+        cached, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as in_flight:
+        assert in_flight.stdin is not None
+        frames = _stdout_frames(in_flight)
+        try:
+            assert frames.get(timeout=15) == "old-open"
+            replacement = tmp_path / "candidate.sh"
+            replacement.write_bytes(b"printf 'selected-code\n'\n")
+            os.replace(replacement, launcher)
+            assert subprocess.check_output(
+                cached, text=True, timeout=10
+            ).splitlines() == ["selected-code"]
+            assert in_flight.poll() is None
+            in_flight.stdin.write("finish\n")
+            in_flight.stdin.flush()
+            assert frames.get(timeout=10) == "old-code"
+            assert in_flight.wait(timeout=10) == 0
+        finally:
+            if in_flight.poll() is None:
+                in_flight.kill()
+                in_flight.wait(timeout=10)
