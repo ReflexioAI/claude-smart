@@ -692,6 +692,51 @@ def test_detached_spawn_does_not_hold_caller_stdio(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("flock") is None,
+    reason="exercises the POSIX flock install lock",
+)
+def test_detached_spawn_does_not_inherit_install_lock(tmp_path: Path) -> None:
+    """A detached child must not keep smart-install's lock after it exits.
+
+    smart-install.sh holds ``install.lock`` through ``flock`` on fd 9 and
+    starts the backend and the dashboard build while still holding it. A
+    daemon that inherits fd 9 keeps the lock after the installer exits, so
+    every later smart-install -- the next update, or one a session start
+    triggers -- waits on ``flock 9`` forever.
+    """
+    lock = tmp_path / "install.lock"
+    marker = tmp_path / "child.pid"
+    script = tmp_path / "spawn.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -eu\n"
+        f". {shlex.quote(str(LIB))}\n"
+        f"exec 9>{shlex.quote(str(lock))}\n"
+        "flock 9\n"
+        "claude_smart_spawn_detached sleep 30\n"
+        f"printf '%s\\n' \"$!\" > {shlex.quote(str(marker))}\n"
+    )
+
+    try:
+        subprocess.run(["bash", str(script)], check=True, timeout=15)
+        # The installer has exited; only the detached child can still hold it.
+        probe = subprocess.run(
+            ["flock", "-n", str(lock), "true"], check=False, timeout=15
+        )
+    finally:
+        if marker.exists():
+            raw = marker.read_text().strip()
+            if raw.isdigit():
+                with suppress(ProcessLookupError, PermissionError):
+                    os.kill(int(raw), signal.SIGKILL)
+
+    assert probe.returncode == 0, (
+        "detached child inherited the install lock fd and kept the lock "
+        "after the spawning script exited"
+    )
+
+
 def test_service_start_scripts_recover_missing_dependencies_without_cli_command() -> (
     None
 ):
