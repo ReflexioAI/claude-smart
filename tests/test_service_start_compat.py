@@ -34,9 +34,9 @@ def test_publication_checks_earlier_starters_and_record_identity(tmp_path, race)
 root="$1"; record="$2"; staging="$3"; race="$4"; observations=0
 claude_smart_start_observation_clear() {
     observations=$((observations + 1))
+    if [ "$race" = late-starter ] && [ "$observations" -ge 2 ]; then return 75; fi
     [ "$observations" -eq 2 ] || return 0
     case "$race" in
-        late-starter) return 75 ;;
         same-pid)
             command mv "$record" "$record.replaced"
             mkdir "$record"
@@ -138,9 +138,18 @@ def test_live_legacy_gap_blocks_then_recovers_immediately(tmp_path, role):
 
 @pytest.mark.skipif(os.name == "nt", reason="uses a deliberately reduced POSIX PATH")
 @pytest.mark.parametrize(
-    "scenario", ("backend-repair", "dashboard-repair", "dashboard-node")
+    ("scenario", "broken_python"),
+    [
+        ("backend-repair", False),
+        ("backend-repair", True),
+        ("dashboard-repair", False),
+        ("dashboard-node", False),
+        ("dashboard-parallel", False),
+    ],
 )
-def test_launcher_keeps_cold_start_available_without_python(tmp_path, scenario):
+def test_launcher_keeps_cold_start_available_without_python(
+    tmp_path, scenario, broken_python
+):
     if not (shutil.which("flock") or shutil.which("perl")):
         pytest.skip("requires a native lease utility without Python")
     role = scenario.split("-")[0]
@@ -149,6 +158,13 @@ def test_launcher_keeps_cold_start_available_without_python(tmp_path, scenario):
     runtime = tmp_path / "runtime"
     scripts = runtime / "scripts"
     scripts.mkdir(parents=True)
+    if broken_python:
+        if not shutil.which("perl"):
+            pytest.skip("requires Perl for the broken-interpreter fallback")
+        python = runtime / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/bash\nexit 126\n")
+        python.chmod(0o755)
     dashboard = runtime / "dashboard"
     dashboard.mkdir()
     for script in ("_lib.sh", "service-start-compat.sh", f"{role}-service.sh"):
@@ -186,7 +202,7 @@ def test_launcher_keeps_cold_start_available_without_python(tmp_path, scenario):
         "mktemp",
     ):
         executable = shutil.which(name)
-        if executable:
+        if executable and not (broken_python and name == "flock"):
             (tools / name).symlink_to(executable)
     curl = tools / "curl"
     curl.write_text(
@@ -203,7 +219,7 @@ def test_launcher_keeps_cold_start_available_without_python(tmp_path, scenario):
     repair.write_text('#!/bin/bash\n: > "$HOME/repair-started"\nexit 1\n')
     repair.chmod(0o755)
     marker = home / "repair-started"
-    if scenario == "dashboard-node":
+    if scenario in {"dashboard-node", "dashboard-parallel"}:
         node = shutil.which("node")
         if not node:
             pytest.skip("requires Node")
@@ -223,14 +239,67 @@ def test_launcher_keeps_cold_start_available_without_python(tmp_path, scenario):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = str(probe.getsockname()[1])
+    command = ["/bin/bash", str(scripts / f"{role}-service.sh"), "start"]
+    env = {
+        "PATH": str(tools),
+        "HOME": str(home),
+        "BACKEND_PORT": port,
+        "DASHBOARD_PORT": port,
+    }
+    if scenario == "dashboard-parallel":
+        # Hold the losing launcher before it exits, so the lease winner's
+        # first real process observation necessarily sees that duplicate.
+        library = scripts / "_lib.sh"
+        library.write_text(
+            library.read_text()
+            + r"""
+if [ "\${TEST_PEER:-}" = 1 ]; then
+    trap ': > "$HOME/peer-lost"; while [ ! -f "$HOME/permit-exit" ]; do sleep .03; done' EXIT
+fi
+""".replace(r"\$", "$")
+        )
+        compatibility = scripts / "service-start-compat.sh"
+        body = compatibility.read_text().replace(
+            "claude_smart_start_observation_clear() {", "observe_native() {", 1
+        )
+        compatibility.write_text(
+            body
+            + r"""
+claude_smart_start_observation_clear() {
+    if [ ! -f "$HOME/permit-exit" ]; then
+        : > "$HOME/native-lease-claimed"
+        while [ ! -f "$HOME/peer-lost" ]; do sleep .03; done
+        local status=0
+        observe_native "$@" || status=$?
+        : > "$HOME/permit-exit"
+        [ "$status" = 75 ] || return 1
+        return 75
+    fi
+    observe_native "$@"
+}
+"""
+        )
+        with subprocess.Popen(command, env=env) as winner:
+            try:
+                end = time.monotonic() + 5
+                while not (home / "native-lease-claimed").exists():
+                    assert winner.poll() is None and time.monotonic() < end
+                    time.sleep(0.03)
+                peer = subprocess.run(
+                    command, env={**env, "TEST_PEER": "1"}, timeout=10
+                )
+                assert peer.returncode == 0
+                assert winner.wait(timeout=10) == 0
+            finally:
+                (home / "permit-exit").touch()
+                if winner.poll() is None:
+                    winner.kill()
+                    winner.wait(timeout=5)
+        assert marker.is_file()
+        return
     result = subprocess.run(
-        ["/bin/bash", str(scripts / f"{role}-service.sh"), "start"],
-        env={
-            "PATH": str(tools),
-            "HOME": str(home),
-            "BACKEND_PORT": port,
-            "DASHBOARD_PORT": port,
-        },
+        command,
+        env=env,
         capture_output=True,
         check=False,
         timeout=15,
@@ -240,3 +309,61 @@ def test_launcher_keeps_cold_start_available_without_python(tmp_path, scenario):
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(0.03)
     assert marker.is_file(), result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Git for Windows forwarding Bash")
+def test_windows_service_starts_through_git_forwarding_bash(tmp_path):
+    workflow_bash = os.environ.get("CLAUDE_SMART_TEST_GIT_BASH")
+    node = shutil.which("node")
+    if not workflow_bash or not node:
+        pytest.skip("requires native Node and Git Bash")
+    git = next(
+        (
+            path
+            for path in Path(workflow_bash).resolve().parents
+            if (path / "bin/bash.exe").is_file()
+            and (path / "usr/bin/bash.exe").is_file()
+        ),
+        None,
+    )
+    assert git is not None, workflow_bash
+    root = tmp_path / "standalone plugin"
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True)
+    (tmp_path / ".claude-smart").mkdir()
+    for name in (
+        "_lib.sh",
+        "service-cutover-lock.ps1",
+        "service-start-compat.sh",
+        "service-start-observe.ps1",
+    ):
+        shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+    (scripts / "dashboard-service.sh").write_text(
+        'root="$(cd "$(dirname "$0")/.." && pwd -P)"\n'
+        '. "$root/scripts/_lib.sh"\n'
+        'claude_smart_admit_service_start "$root" dashboard || exit $?\n'
+        'claude_smart_service_lock dashboard "$root" || exit $?\n'
+        ': > "$HOME/started"\n'
+    )
+    result = subprocess.run(
+        [
+            node,
+            "-e",
+            "const [bin, root] = process.argv.slice(1); "
+            'if (!require(bin).runPluginService(root, "dashboard-service.sh", "start")) '
+            "process.exitCode = 1;",
+            str(ROOT.parent / "bin/claude-smart.js"),
+            str(root),
+        ],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "USERPROFILE": str(tmp_path),
+            "BASH": str(git / "bin/bash.exe"),
+        },
+        capture_output=True,
+        check=False,
+        timeout=35,
+    )
+    assert result.returncode == 0, result
+    assert (tmp_path / "started").is_file()

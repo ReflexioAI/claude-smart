@@ -3160,6 +3160,51 @@ async function fenceLegacyGuidedStarts(deadline) {
     writeGuidedRecord(receipt, legacyLauncherIdentity(backup));
 }
 
+// A Bash child owns the PID records that earlier standalone scripts recognize.
+async function holdLegacyStartRecords(deadline) {
+  const bash = resolveUsableBash();
+  if (!bash) throw new Error("Bash is required to coordinate the previous service startup");
+  const script = join(PACKAGE_ROOT, "plugin", "scripts", "service-cutover-records.sh");
+  while (Date.now() < deadline) {
+    const child = spawn(bash, [script], {
+      env: { ...runtimeEnv(), HOME: homedir() },
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    child.stdin.on("error", () => {});
+    const stopped = new Promise((resolve) => child.once("close", resolve));
+    let output = "";
+    const started = new Promise((resolve) => {
+      child.once("error", () => resolve("failed"));
+      child.stdout.setEncoding("utf8").on("data", (chunk) => {
+        output += chunk;
+        if (output.includes("\n")) resolve(output.trim() === "held" ? "held" : "failed");
+      });
+    });
+    let timer;
+    const outcome = await Promise.race([
+      started,
+      stopped,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), Math.max(0, deadline - Date.now()));
+      }),
+    ]);
+    clearTimeout(timer);
+    if (outcome === "held") return async () => {
+      child.stdin.end();
+      if (await stopped !== 0) throw new Error("Could not release the previous service startup records");
+    };
+    child.stdin.end();
+    if (outcome !== 75) {
+      child.kill();
+      child.stdout.destroy();
+      throw new Error("Could not establish ownership of the previous service startup records");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("An older service launcher is still starting. Wait for it to finish, then rerun setup.");
+}
+
 // Keep the account gate used by earlier guided launchers. Setup takes it
 // first, then both role leases, so standalone starts also drain before shutdown.
 function guidedServiceCutover() {
@@ -3238,16 +3283,17 @@ function guidedServiceCutover() {
           releases.push(release);
         }
         await fenceLegacyGuidedStarts(deadline);
+        releases.push(await holdLegacyStartRecords(deadline));
       } catch (error) {
-        this.release();
+        await this.release();
         throw error;
       }
     },
-    release() {
+    async release() {
       let failure;
       while (releases.length) {
         try {
-          releases.pop()();
+          await releases.pop()();
         } catch (error) {
           failure ??= error;
         }
@@ -3282,7 +3328,7 @@ async function resumeGuidedShutdown(serviceCutover, { retainBaseline = true, rep
             // leaves the existing recovery record usable.
             forcePluginRoot(pending.root);
             rmSync(GUIDED_PENDING_SHUTDOWN);
-            serviceCutover.release();
+            await serviceCutover.release();
             return retainBaseline ? { baseline: { root: pending.root, status: pending.status } } : {};
           }
           throw new Error(
@@ -3295,7 +3341,7 @@ async function resumeGuidedShutdown(serviceCutover, { retainBaseline = true, rep
       // Publish forward recovery before discarding the predecessor record.
       writeGuidedRecord(GUIDED_PENDING_STARTUP, pending.id);
       rmSync(GUIDED_PENDING_SHUTDOWN);
-      serviceCutover.release();
+      await serviceCutover.release();
       return recoverSelectedStartup(target);
     }
     if (current !== pending.root) {
@@ -3574,7 +3620,7 @@ async function runGuidedCommand(command, args) {
               "Shared services stopped; no integrations remain in this project/account or global OpenCode config.",
             ];
           }
-          serviceCutover.release();
+          await serviceCutover.release();
           // Removal stops only owned services. Repointing lets remaining integrations
           // serve their hooks again without selecting a different learning provider.
           process.stdout.write(
@@ -3608,9 +3654,9 @@ async function runGuidedCommand(command, args) {
         return (await refreshSelectedServices(root, setup)).summary;
       },
     })
-    .finally(() => {
+    .finally(async () => {
       try {
-        serviceCutover.release();
+        await serviceCutover.release();
       } finally {
         releasePackageInstallLock(GUIDE_INSTALL_LOCK);
       }

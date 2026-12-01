@@ -823,22 +823,25 @@ claude_smart_acquire_start_lease() {
       return 75
     fi
   fi
-  python="$(claude_smart_plugin_python "$root")"
-  if [ ! -x "$python" ]; then
-    python="$(claude_smart_resolve_python)" || python=""
-  fi
-  if [ -n "$python" ]; then
-    if [ "$mode" = Shared ]; then mode=shared; else mode=exclusive; fi
-    "$python" -I "$root/scripts/service-cutover-flock.py" "$mode" "$descriptor" && return 0
-    status=$?
-  elif command -v perl >/dev/null 2>&1; then
+  if command -v perl >/dev/null 2>&1; then
     perl -MFcntl=:flock -e '
       open(my $lease, "<&=$ARGV[0]") or die $!;
       my $mode = $ARGV[1] eq "Shared" ? LOCK_SH : LOCK_EX;
       exit(flock($lease, $mode | LOCK_NB) ? 0 : ($!{EWOULDBLOCK} ? 75 : 1));
     ' "$descriptor" "$mode" && return 0
     status=$?
+    if [ "$status" = 75 ]; then
+      claude_smart_close_start_lease "$descriptor"
+      return 75
+    fi
   fi
+  if [ "$mode" = Shared ]; then mode=shared; else mode=exclusive; fi
+  for python in "$(claude_smart_plugin_python "$root")" "$(claude_smart_resolve_python || true)"; do
+    [ -x "$python" ] || continue
+    "$python" -I "$root/scripts/service-cutover-flock.py" "$mode" "$descriptor" && return 0
+    status=$?
+    [ "$status" != 75 ] || break
+  done
   claude_smart_close_start_lease "$descriptor"
   return "$status"
 }

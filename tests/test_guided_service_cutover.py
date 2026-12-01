@@ -20,7 +20,7 @@ const lines = require("node:readline").createInterface({input: process.stdin});
 console.log("prepared");
 lines.on("line", async (command) => {
     if (command === "release") {
-        cutover.release();
+        await cutover.release();
         console.log("released");
     } else {
         await cutover.hold(root);
@@ -420,3 +420,62 @@ def test_retained_guided_service_uses_account_and_selected_runtime(
         Path((account / "service-native-home").read_text().strip()).resolve() == account
     )
     assert not (caller / "service-generation").exists()
+
+
+def test_cutover_waits_for_older_standalone_and_excludes_late_starts(tmp_path: Path):
+    bash = (
+        os.environ.get("CLAUDE_SMART_TEST_GIT_BASH") if os.name == "nt" else "/bin/bash"
+    )
+    node = shutil.which("node")
+    if not bash or not node:
+        pytest.skip("requires native Bash and Node")
+    home = tmp_path.resolve()
+    state = home / ".claude-smart"
+    (state / "guided-runtimes").mkdir(parents=True)
+    marketplace = home / "previous standalone with spaces"
+    marketplace.mkdir()
+    script = marketplace / "backend-service.sh"
+    script.write_text(
+        r"""
+set -eu
+lock="$HOME/.claude-smart/backend.start.lock"
+mkdir "$lock" 2>/dev/null || exit 75
+trap 'rm "$lock/pid"; rmdir "$lock"' EXIT
+printf '%s\n' "$$" > "$lock/pid"
+printf 'legacy-held\n'
+read -r _
+"""
+    )
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "BASH": bash}
+    old = [bash, script.as_posix(), "start"]
+    guide = [
+        node,
+        "-e",
+        INSTALLER,
+        str(REPO_ROOT / "bin/claude-smart.js"),
+        str(marketplace),
+    ]
+    with running(guide, env) as (controller, guide_messages):
+        assert guide_messages.get(timeout=20) == "prepared"
+        with running(old, env) as (older, old_messages):
+            assert old_messages.get(timeout=20) == "legacy-held"
+            send(controller, "hold")
+            with pytest.raises(Empty):
+                guide_messages.get(timeout=0.5)
+            send(older, "finish")
+            assert older.wait(timeout=8) == 0
+        assert guide_messages.get(timeout=30) == "held"
+        assert (state / "backend.start.lock/pid").read_text().strip().isdigit()
+        assert (state / "dashboard.start.lock/pid").read_text().strip().isdigit()
+        late = subprocess.run(
+            old, env=env, input=b"finish\n", capture_output=True, timeout=10
+        )
+        assert late.returncode == 75 and not late.stdout
+        send(controller, "release")
+        assert guide_messages.get(timeout=15) == "released"
+        resumed = subprocess.run(
+            old, env=env, input=b"finish\n", capture_output=True, timeout=10
+        )
+        assert resumed.returncode == 0 and resumed.stdout.splitlines() == [
+            b"legacy-held"
+        ]

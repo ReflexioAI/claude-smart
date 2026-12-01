@@ -9,8 +9,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $account = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $launcher = '(?:^|[\\/\s"])' + $Role + '-service\.sh(?:[\s"]|$)'
+$processes = @(Get-CimInstance Win32_Process -Filter "Name = 'bash.exe'")
+$owner = $processes | Where-Object ProcessId -eq $OwnerPid | Select-Object -First 1
+if (!$owner -or !$owner.CreationDate -or !$owner.CommandLine) { exit 75 }
+
+# Git for Windows can keep bin\bash.exe alive while usr\bin\bash.exe runs
+# the script. Only excuse this shell's verified forwarding parent.
+$wrapper = $null
+if ($owner.ExecutablePath -match '^(.*)\\usr\\bin\\bash[.]exe$') {
+    $wrapper = Join-Path $Matches[1] 'bin\bash.exe'
+}
 $ownerSeen = $false
-foreach ($process in Get-CimInstance Win32_Process -Filter "Name = 'bash.exe'") {
+foreach ($process in $processes) {
     $isOwner = $process.ProcessId -eq $OwnerPid
     if (!$isOwner -and $process.CommandLine -and $process.CommandLine -notmatch $launcher) {
         continue
@@ -32,9 +42,10 @@ foreach ($process in Get-CimInstance Win32_Process -Filter "Name = 'bash.exe'") 
     }
     if ($sid.Sid -ne $account) { continue }
     if ($isOwner) {
-        if (!$process.CreationDate -or !$process.CommandLine) { exit 75 }
         $ownerSeen = $true
-    } else {
+    } elseif (!$wrapper -or $process.ProcessId -ne $owner.ParentProcessId -or
+        $process.ExecutablePath -ne $wrapper -or !$process.CreationDate -or
+        $process.CreationDate -gt $owner.CreationDate) {
         exit 75
     }
 }

@@ -23,6 +23,18 @@ claude_smart_start_observation_clear() {
   $owner_seen || return 75
 }
 
+# A peer using the current role lease will exit when it loses admission. Give
+# it a chance to exit while this process holds the lease. Every attempt still
+# requires positive process evidence before this caller may start.
+claude_smart_wait_for_start_observation() {
+  local role="$1" root="$2" attempt
+  for attempt in 1 2 3; do
+    claude_smart_start_observation_clear "$role" "$root" && return 0
+    [ "$attempt" = 3 ] || sleep 0.1
+  done
+  return 75
+}
+
 claude_smart_start_file_identity() {
   local identity
   identity="$(stat -f '%d:%i' "$1" 2>/dev/null || true)"
@@ -55,7 +67,7 @@ claude_smart_start_record_snapshot() (
 claude_smart_publish_start_record() {
   local role="$1" root="$2" lock="$3" staging="$4"
   local before latest pid owner_identity pid_identity
-  claude_smart_start_observation_clear "$role" "$root" || return 75
+  claude_smart_wait_for_start_observation "$role" "$root" || return 75
   before="$(claude_smart_start_record_snapshot "$lock")" || return 75
   if [ "$before" != absent ]; then
     pid="${before##*:}"
@@ -79,7 +91,7 @@ claude_smart_publish_start_record() {
   # Publish the complete PID without overwriting an older caller's record.
   ln "$staging/pid" "$lock/pid" 2>/dev/null || return 75
   pid_identity="$(claude_smart_start_file_identity "$staging/pid")" || return 75
-  claude_smart_start_observation_clear "$role" "$root" || return 75
+  claude_smart_wait_for_start_observation "$role" "$root" || return 75
   latest="$(claude_smart_start_record_snapshot "$lock")" || return 75
   [ "$latest" = "$owner_identity:$$" ] || return 75
   [ "$(claude_smart_start_file_identity "$lock/pid")" = "$pid_identity" ] || return 75
