@@ -9029,7 +9029,12 @@ def test_dashboard_resumes_startup_after_node_only_repair(tmp_path: Path) -> Non
     scripts = root / "scripts"
     scripts.mkdir(parents=True)
     (root / "dashboard").mkdir()
-    for name in ("_lib.sh", "dashboard-service.sh"):
+    for name in (
+        "_lib.sh",
+        "dashboard-service.sh",
+        "service-cutover-flock.py",
+        "service-start-compat.sh",
+    ):
         shutil.copy2(LIB.parent / name, scripts)
     private_node = tmp_path / ".claude-smart/node/current/bin"
     private_node.mkdir(parents=True)
@@ -9055,7 +9060,9 @@ def test_dashboard_resumes_startup_after_node_only_repair(tmp_path: Path) -> Non
         "date",
         "dirname",
         "env",
+        "ln",
         "mkdir",
+        "mktemp",
         "mv",
         "nohup",
         "ps",
@@ -10387,7 +10394,12 @@ def test_prepared_dashboard_repair_does_not_mutate_generation(tmp_path, entrypoi
     scripts.mkdir(parents=True)
     (root / "dashboard").mkdir()
     (root / "guide-prepared-runtime").write_text("runtime-AbCd12")
-    for name in ("_lib.sh", entrypoint):
+    for name in (
+        "_lib.sh",
+        "service-cutover-flock.py",
+        "service-start-compat.sh",
+        entrypoint,
+    ):
         shutil.copy2(LIB.with_name(name), scripts / name)
     env = _isolated_env(tmp_path)
     login_probe = _trace_login_shell(tmp_path, env)
