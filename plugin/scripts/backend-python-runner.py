@@ -318,6 +318,12 @@ def prepare_embedded_backend():
 
     try:
         load_local_launch_env(provision=False)
+        if find_spec("reflexio.server._provider_capacity") is not None:
+            from reflexio.server._provider_capacity import (
+                resolve_provider_capacity_policy,
+            )
+
+            resolve_provider_capacity_policy()
         validate_llm_availability()
     except (RuntimeError, ValueError) as exc:
         raise LearningSelectionError(str(exc)) from None
