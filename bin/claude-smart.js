@@ -2227,6 +2227,29 @@ function acceptGuideSettings(settings) {
     process.stdout.write("Migrated managed Reflexio settings to claude-smart.\n");
 }
 
+// Fixed stderr lines env_config.py prints; anything else stays out of logs.
+const SETTINGS_OWNER_MESSAGES = new Set([
+  "Cannot update settings; check file access and single-line UTF-8 values.",
+  "Native learning target failed prepared SDK validation; settings were not saved.",
+]);
+const SETTINGS_STDERR_TAIL = 4096;
+
+// A settings process can print values (a traceback's exception message, a uv
+// index URL), so its stderr is never copied. The diagnosis keeps the exit
+// status, a Python exception's type name, and the owner's fixed messages.
+function settingsFailureDetail({ code, signal, stderr = "" }) {
+  const parts = [signal ? `signal ${signal}` : `exit ${code}`];
+  const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (stderr.includes("Traceback (most recent call last):")) {
+    const type = lines.at(-1)?.split(":", 1)[0];
+    parts.push(/^[A-Za-z_][\w.]{0,120}$/.test(type ?? "") ? `Python ${type}` : "Python traceback");
+  } else {
+    const fixed = lines.findLast((line) => SETTINGS_OWNER_MESSAGES.has(line));
+    if (fixed) parts.push(fixed);
+  }
+  return parts.join(", ");
+}
+
 function runSettingsProcess(command, args, runtime, environment, input) {
   const group = !isWindows();
   return new Promise((resolve, reject) => {
@@ -2269,7 +2292,11 @@ function runSettingsProcess(command, args, runtime, environment, input) {
     child.on("error", () => {
       failed = true;
     });
-    child.stderr?.resume();
+    let stderr = "";
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk) => {
+      stderr = (stderr + chunk).slice(-SETTINGS_STDERR_TAIL);
+    });
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk) => {
       if (!input) return;
@@ -2281,7 +2308,7 @@ function runSettingsProcess(command, args, runtime, environment, input) {
     });
     child.stdin?.on("error", () => {});
     child.stdin?.end(input);
-    child.once("close", async (code) => {
+    child.once("close", async (code, signal) => {
       clearTimeout(timeout);
       entry.hasClosed = true;
       close();
@@ -2290,7 +2317,14 @@ function runSettingsProcess(command, args, runtime, environment, input) {
         if (group && processGroupAlive(child.pid))
           throw new Error("Settings publisher process group did not stop");
         release();
-        if (!terminatingOnSignal && !timedOut) resolve({ code: failed ? 1 : code, output });
+        if (!terminatingOnSignal && !timedOut) {
+          const status = failed ? 1 : code;
+          resolve({
+            code: status,
+            output,
+            detail: settingsFailureDetail({ code: status, signal: failed ? null : signal, stderr }),
+          });
+        }
       } catch (error) {
         if (!terminatingOnSignal && !timedOut) reject(error);
       }
@@ -2361,7 +2395,7 @@ async function publishInstallSettings(request) {
     );
     if (prepared.code !== 0)
       throw new Error(
-        "Cannot prepare settings publisher; no settings were saved.",
+        `Cannot prepare settings publisher (${prepared.detail}); no settings were saved.`,
       );
     const inspected = await runSettingsProcess(
       python,
@@ -2402,7 +2436,7 @@ async function publishInstallSettings(request) {
     );
     if (installed.code !== 0)
       throw new Error(
-        "Cannot install settings publisher dependencies; no settings were saved.",
+        `Cannot install settings publisher dependencies (${installed.detail}); no settings were saved.`,
       );
     await writeConfirmedSettings(
       python,
@@ -2451,7 +2485,7 @@ async function writeConfirmedSettings(python, args, runtime, environment, reques
   } catch {}
   if (!acknowledged)
     throw new Error(
-      "Settings save could not be confirmed; reload settings before retrying.",
+      `Settings save could not be confirmed (${saved.detail}); reload settings before retrying.`,
     );
   runtime.publishing = false;
 }
@@ -5893,6 +5927,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  SETTINGS_OWNER_MESSAGES,
+  settingsFailureDetail,
   installedPluginRoots,
   publishInstallSettings,
   reusePreparedRuntime,

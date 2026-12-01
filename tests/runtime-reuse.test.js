@@ -359,3 +359,29 @@ test("private Node archive preparation leaves current intact until tools are com
   assert.equal(fs.existsSync(path.join(current, "old")), false);
   assert.deepEqual(fs.readdirSync(nodeRoot), ["current"]);
 });
+
+test("settings failure detail keeps status and fixed messages, never stderr values", () => {
+  const { SETTINGS_OWNER_MESSAGES, settingsFailureDetail } = require("../bin/claude-smart");
+  const secret = "sk-live-do-not-log";
+  const traceback = [
+    "Traceback (most recent call last):",
+    `  File "env_config.py", line 1, in <module>`,
+    `    update(${JSON.stringify(secret)})`,
+    `ValueError: invalid value ${secret}`,
+  ].join("\n");
+  assert.equal(settingsFailureDetail({ code: 1, stderr: traceback }), "exit 1, Python ValueError");
+  assert.equal(
+    settingsFailureDetail({ code: 1, stderr: `Traceback (most recent call last):\n${secret} spilled: x` }),
+    "exit 1, Python traceback",
+  );
+  const fixed = "Cannot update settings; check file access and single-line UTF-8 values.";
+  assert.equal(settingsFailureDetail({ code: 1, stderr: `noise\r\n${fixed}\r\n` }), `exit 1, ${fixed}`);
+  assert.equal(
+    settingsFailureDetail({ code: 2, stderr: `error: https://user:${secret}@index.example/simple failed` }),
+    "exit 2",
+  );
+  assert.equal(settingsFailureDetail({ code: null, signal: "SIGKILL", stderr: "" }), "signal SIGKILL");
+  // The allowlist must name messages the settings owner actually prints.
+  const owner = fs.readFileSync(path.join(__dirname, "../plugin/src/claude_smart/env_config.py"), "utf8");
+  for (const message of SETTINGS_OWNER_MESSAGES) assert.ok(owner.includes(JSON.stringify(message)), message);
+});
