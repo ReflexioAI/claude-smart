@@ -679,7 +679,7 @@ claude_smart_append_capped_log() {
 _claude_smart_exec_detached_posix() {
   # Permanently close inside the child. A temporary function redirection can
   # leave a saved copy open across exec in Bash 3.2.
-  exec 9>&-
+  exec 8>&- 9>&-
   if command -v setsid >/dev/null 2>&1; then
     exec setsid nohup "$@"
   elif _CS_PY=$(claude_smart_resolve_python) && [ -n "$_CS_PY" ]; then
@@ -795,47 +795,56 @@ claude_smart_route_guided_service() {
   fi
 }
 
-# Own the service start in the Bash process that may launch the child.
-claude_smart_acquire_service_lease() {
-  local root="$1" service="$2" lease helper windows_pid python status=1
-  lease="$HOME/.claude-smart/$service.start.lease"
-  [ ! -L "$lease" ] || return 1
+# The parent Bash owns both descriptors. Close them before detaching.
+claude_smart_close_start_lease() {
+  if [ "$1" = 8 ]; then exec 8>&-; else exec 9>&-; fi
+}
+
+claude_smart_acquire_start_lease() {
+  local root="$1" lease="$2" mode="$3" descriptor="$4"
+  local helper windows_pid python status=1 flag=-x
+  [[ ! -L "$lease" && ( ! -e "$lease" || -f "$lease" ) ]] || return 1
   if claude_smart_is_windows; then
     windows_pid="$(ps -p "$$" | awk 'NR==2 {print $4}')"
     [[ "$windows_pid" =~ ^[1-9][0-9]*$ ]] || return 1
     helper="$(claude_smart_to_windows_path "$root/scripts/service-cutover-lock.ps1")" || return 1
     lease="$(claude_smart_to_windows_path "$lease")" || return 1
     MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-      -File "$helper" -LeasePath "$lease" -OwnerPid "$windows_pid" -Mode Exclusive >/dev/null || return $?
-  else
-    # The actual service script owns fd 9. Its detacher closes that fd
-    # permanently before starting a long-lived child.
-    exec 9<>"$lease" || return 1
-    if command -v flock >/dev/null 2>&1; then
-      flock -n -x -E 75 9 2>/dev/null && return 0
-      status=$?
-      if [ "$status" = 75 ]; then
-        exec 9>&-
-        return 75
-      fi
-    fi
-    python="$(claude_smart_plugin_python "$root")"
-    if [ ! -x "$python" ]; then
-      python="$(claude_smart_resolve_python)" || python=""
-    fi
-    if [ -n "$python" ]; then
-      "$python" -I "$root/scripts/service-cutover-flock.py" exclusive 9 && return 0
-      status=$?
-    elif command -v perl >/dev/null 2>&1; then
-      perl -MFcntl=:flock -e '
-        open(my $lease, "<&=9") or die $!;
-        exit(flock($lease, LOCK_EX | LOCK_NB) ? 0 : ($!{EWOULDBLOCK} ? 75 : 1));
-      ' && return 0
-      status=$?
-    fi
-    exec 9>&-
-    return "$status"
+      -File "$helper" -LeasePath "$lease" -OwnerPid "$windows_pid" -Mode "$mode" >/dev/null
+    return $?
   fi
+  if [ "$descriptor" = 8 ]; then exec 8<>"$lease" || return 1; else exec 9<>"$lease" || return 1; fi
+  if [ "$mode" = Shared ]; then flag=-s; fi
+  if command -v flock >/dev/null 2>&1; then
+    flock -n "$flag" -E 75 "$descriptor" 2>/dev/null && return 0
+    status=$?
+    if [ "$status" = 75 ]; then
+      claude_smart_close_start_lease "$descriptor"
+      return 75
+    fi
+  fi
+  python="$(claude_smart_plugin_python "$root")"
+  if [ ! -x "$python" ]; then
+    python="$(claude_smart_resolve_python)" || python=""
+  fi
+  if [ -n "$python" ]; then
+    if [ "$mode" = Shared ]; then mode=shared; else mode=exclusive; fi
+    "$python" -I "$root/scripts/service-cutover-flock.py" "$mode" "$descriptor" && return 0
+    status=$?
+  elif command -v perl >/dev/null 2>&1; then
+    perl -MFcntl=:flock -e '
+      open(my $lease, "<&=$ARGV[0]") or die $!;
+      my $mode = $ARGV[1] eq "Shared" ? LOCK_SH : LOCK_EX;
+      exit(flock($lease, $mode | LOCK_NB) ? 0 : ($!{EWOULDBLOCK} ? 75 : 1));
+    ' "$descriptor" "$mode" && return 0
+    status=$?
+  fi
+  claude_smart_close_start_lease "$descriptor"
+  return "$status"
+}
+
+claude_smart_acquire_service_lease() {
+  claude_smart_acquire_start_lease "$1" "$HOME/.claude-smart/$2.start.lease" Exclusive 8
 }
 
 # Verify guided selection while holding the same native lease as standalone.
@@ -853,6 +862,7 @@ claude_smart_admit_service_start() {
   id="${generation##*/}"
   [[ "$generation" == "$account_path/$id" && "$id" =~ ^runtime-[A-Za-z0-9]{6}$ ]] || return 1
   [ "$(<"$root/guide-prepared-runtime")" = "$id" ] || return 1
+  claude_smart_acquire_start_lease "$root" "$account_path/service-cutover.lease" Shared 9 || return $?
   claude_smart_acquire_service_lease "$root" "$service" || return $?
   [ -f "$state/selected" ] && [ ! -L "$state/selected" ] && [ "$(<"$state/selected")" = "$id" ] || return 1
   . "$root/scripts/guided-service-state.sh" || return 1

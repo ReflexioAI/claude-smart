@@ -3160,13 +3160,12 @@ async function fenceLegacyGuidedStarts(deadline) {
     writeGuidedRecord(receipt, legacyLauncherIdentity(backup));
 }
 
-// A starter owns its service lease. Setup holds both, in this order, from
-// the predecessor observation through the durable shutdown receipt.
+// Keep the account gate used by earlier guided launchers. Setup takes it
+// first, then both role leases, so standalone starts also drain before shutdown.
 function guidedServiceCutover() {
   const releases = [];
 
-  function tryAcquire(root, service) {
-    const path = join(realpathSync(CLAUDE_SMART_STATE_DIR), `${service}.start.lease`);
+  function tryAcquire(root, path) {
     if (pathEntryExists(path) && !lstatSync(path).isFile())
       throw new Error("The guided service cutover lease is not a regular file");
     const scripts = join(PACKAGE_ROOT, "plugin", "scripts");
@@ -3223,9 +3222,15 @@ function guidedServiceCutover() {
       if (releases.length) return;
       const deadline = Date.now() + PLUGIN_SERVICE_TIMEOUT_MS;
       try {
-        for (const service of ["backend", "dashboard"]) {
+        const state = realpathSync(CLAUDE_SMART_STATE_DIR);
+        const paths = [
+          join(realpathSync(GUIDED_RUNTIME_DIR), "service-cutover.lease"),
+          join(state, "backend.start.lease"),
+          join(state, "dashboard.start.lease"),
+        ];
+        for (const path of paths) {
           let release;
-          while (!(release = tryAcquire(root, service))) {
+          while (!(release = tryAcquire(root, path))) {
             if (Date.now() >= deadline)
               throw new Error("Guided services are still starting. Wait for those hooks to finish, then rerun setup.");
             await new Promise((resolve) => setTimeout(resolve, 100));
@@ -3239,12 +3244,15 @@ function guidedServiceCutover() {
       }
     },
     release() {
-      // The second lease must be closed even if the first helper reports an error.
-      try {
-        releases.pop()?.();
-      } finally {
-        releases.pop()?.();
+      let failure;
+      while (releases.length) {
+        try {
+          releases.pop()();
+        } catch (error) {
+          failure ??= error;
+        }
       }
+      if (failure) throw failure;
     },
   };
 }

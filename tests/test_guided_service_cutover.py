@@ -306,6 +306,20 @@ def test_cutover_drains_cached_legacy_launcher(tmp_path: Path, service: str) -> 
                 b"legacy-open",
                 b"legacy-done",
             ]
+            # The previous bridge owns only the shared account gate. The
+            # new installer must keep honoring it even without a role lease.
+            (home / "finish-start").unlink()
+            with running(hook, env) as (previous, previous_messages):
+                assert previous_messages.get(timeout=20) == "legacy-open"
+                send(controller, "hold")
+                with pytest.raises(Empty):
+                    guide_messages.get(timeout=0.5)
+                (home / "finish-start").touch()
+                assert previous_messages.get(timeout=20) == "legacy-done"
+                assert previous.wait(timeout=10) == 0
+                assert guide_messages.get(timeout=20) == "held"
+                send(controller, "release")
+                assert guide_messages.get(timeout=20) == "released"
             # Updating the managed implementation leaves the cached entrypoint
             # and its original drain receipt intact.
             cached_entry = legacy.read_bytes()

@@ -159,7 +159,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             export CLAUDE_SMART_TEST_GIT_BASH="$(cygpath -aw "$BASH")"
           fi
-          uv run --no-project --with pytest --with 'filelock>=4.2.10' python -m pytest tests/test_search_publish_identity.py tests/test_host_integration_e2e.py tests/test_guided_service_dispatch.py tests/test_guided_service_cutover.py -q -o addopts=
+          uv run --no-project --with pytest --with 'filelock>=4.2.10' python -m pytest tests/test_search_publish_identity.py tests/test_host_integration_e2e.py tests/test_guided_service_dispatch.py tests/test_guided_service_cutover.py tests/test_service_start_compat.py -q -o addopts=
 
   integration:
     name: integration (${{ matrix.os }}, node ${{ matrix.node }})

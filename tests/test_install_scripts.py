@@ -701,10 +701,15 @@ def test_detached_spawn_does_not_inherit_install_lock(
     import fcntl
 
     lock = tmp_path / "install.lock"
+    role = tmp_path / "backend.lock"
     launcher_pid = tmp_path / "launcher.pid"
     ready = tmp_path / "service.ready"
     log = tmp_path / "service.log"
-    acquire = "import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)"
+    acquire = (
+        "import fcntl; "
+        "fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB); "
+        "fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)"
+    )
     worker = (
         "import os, sys, time; from pathlib import Path; "
         "print('service output', flush=True); "
@@ -714,7 +719,7 @@ def test_detached_spawn_does_not_inherit_install_lock(
     script.write_text(
         "set -eu\n"
         f". {shlex.quote(str(LIB))}\n"
-        'exec 9<>"$1"\n'
+        'exec 8<>"$6" 9<>"$1"\n'
         f'"$2" -c {shlex.quote(acquire)}\n'
         f"CLAUDE_SMART_SPAWN_KEEP_OUTPUT={int(keep_output)} "
         f'claude_smart_spawn_detached "$2" -c {shlex.quote(worker)} "$3" >"$4" 2>&1\n'
@@ -731,6 +736,7 @@ def test_detached_spawn_does_not_inherit_install_lock(
                 str(ready),
                 str(log),
                 str(launcher_pid),
+                str(role),
             ],
             check=True,
             timeout=15,
@@ -739,8 +745,9 @@ def test_detached_spawn_does_not_inherit_install_lock(
         assert _wait_for_file_text(ready, f"ready {pid}") == f"ready {pid}"
         os.kill(pid, 0)
         assert log.read_text() == ("service output\n" if keep_output else "")
-        with lock.open("r+") as contender:
-            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for path in (lock, role):
+            with path.open("r+") as contender:
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
         if launcher_pid.exists():
             with suppress(ProcessLookupError):
