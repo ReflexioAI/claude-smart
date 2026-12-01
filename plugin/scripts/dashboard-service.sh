@@ -217,7 +217,7 @@ case "$CMD" in
     if ! claude_smart_admit_service_start "$PLUGIN_ROOT" "dashboard"; then
       emit_ok; exit 0
     fi
-    if ! claude_smart_service_lock "dashboard"; then
+    if ! claude_smart_service_lock "dashboard" "$PLUGIN_ROOT"; then
       for _ in 1 2 3 4 5; do
         if marker_responds; then
           claude_smart_clear_dashboard_unavailable

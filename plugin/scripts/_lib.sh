@@ -904,7 +904,15 @@ claude_smart_service_lock_stale_seconds() {
 }
 
 claude_smart_service_lock() {
-  name="$1"
+  local name="$1" root="${2:-}" python
+  if ! claude_smart_is_windows; then
+    python="$(claude_smart_plugin_python "$root")"
+    if [ ! -x "$python" ]; then
+      python="$(claude_smart_resolve_python)" || return 1
+    fi
+    "$python" -I "$root/scripts/service-start-compat.py" "$HOME/.claude-smart" "$name" "$$"
+    return $?
+  fi
   lock_dir="$HOME/.claude-smart/$name.start.lock"
   pid_file="$lock_dir/pid"
   mkdir -p "$HOME/.claude-smart"
