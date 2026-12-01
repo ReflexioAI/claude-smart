@@ -5061,7 +5061,9 @@ function renderSharedClaudeHooks(path, pluginRoot, readOnly) {
     const normalized = isWindows() ? file.replaceAll("\\", "/") : file;
     return `'${normalized.replaceAll("'", "'\\''")}'`;
   };
-  const serviceHome = `HOME=${bashPathLiteral(homedir())} `;
+  const home = bashPathLiteral(homedir());
+  // Inline assignments run after Git Bash has converted its inherited environment.
+  const serviceHome = isWindows() ? `HOME="$(cygpath -u -- ${home})" ` : `HOME=${home} `;
   const manifest = JSON.parse(readFileSync(path, "utf8"));
   if (readOnly) removePublishHooks(manifest);
   // Setup is the standalone dependency installer. These hooks only launch

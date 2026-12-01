@@ -9,6 +9,20 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+PRIVATE_PROBE = (
+    b'. "$(dirname "$0")/_lib.sh"\n'
+    b"claude_smart_prepend_node_bins\n"
+    b"command -v claude-smart-private-node-probe >/dev/null || exit 42\n"
+)
+
+
+def seed_private_bin(home: Path) -> None:
+    """Provide a command that only the installer-owned Node path can expose."""
+    private_bin = home / ".claude-smart/node/current"
+    private_bin.mkdir(parents=True, exist_ok=True)
+    probe = private_bin / "claude-smart-private-node-probe"
+    probe.touch()
+    probe.chmod(0o755)
 
 
 @pytest.mark.parametrize("service", ["backend", "dashboard"])
@@ -19,14 +33,16 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
     script = f"{service}-service.sh"
     state = tmp_path / ".claude-smart" / "guided-runtimes"
     roots = [state / f"runtime-{label}001" / "plugin" for label in ("old", "new")]
+    seed_private_bin(tmp_path)
     for root in roots:
         scripts = root / "scripts"
         scripts.mkdir(parents=True)
         (root / "pyproject.toml").touch()
-        for name in ("codex-hook.js", "guided-command.sh"):
+        for name in ("codex-hook.js", "guided-command.sh", "_lib.sh"):
             shutil.copy2(REPO_ROOT / "plugin/scripts" / name, scripts / name)
         (scripts / script).write_bytes(
-            b'printf "%s\\n" "$(basename "$(dirname "$CLAUDE_PLUGIN_ROOT")")" >> "$HOME/calls"\n'
+            PRIVATE_PROBE
+            + b'printf "%s\\n" "$(basename "$(dirname "$CLAUDE_PLUGIN_ROOT")")" >> "$HOME/calls"\n'
             b"printf '{\"continue\":true}\\n'\n"
         )
     env = {
@@ -147,7 +163,12 @@ def test_installer_service_home_matches_its_runtime(
         root = account / "standalone/plugin"
     launcher = root / "scripts/backend-service.sh"
     launcher.parent.mkdir(parents=True)
-    launcher.write_bytes(b'printf "%s\\n" "$1" > "$HOME/service-started"\n')
+    shutil.copy2(REPO_ROOT / "plugin/scripts/_lib.sh", launcher.parent / "_lib.sh")
+    actual, other = (account, caller) if guided else (caller, account)
+    seed_private_bin(actual)
+    launcher.write_bytes(
+        PRIVATE_PROBE + b'printf "%s\\n" "$1" > "$HOME/service-started"\n'
+    )
     result = subprocess.run(
         [
             node,
@@ -173,6 +194,5 @@ def test_installer_service_home_matches_its_runtime(
         timeout=20,
     )
     assert result.returncode == 0, result.stderr
-    actual, other = (account, caller) if guided else (caller, account)
     assert (actual / "service-started").read_text().strip() == "start"
     assert not (other / "service-started").exists()
