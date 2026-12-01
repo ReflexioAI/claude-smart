@@ -30,6 +30,9 @@ jobs:
           make check-locked-project-version
           make check-standalone-lock
 
+      - name: Probe Linux cached launcher drain
+        run: python tests/fixtures/posix-service-launcher-drain.py
+
   pytest:
     name: pytest suite
     runs-on: ubuntu-latest
@@ -50,6 +53,9 @@ jobs:
 
       - name: Install Node test dependencies
         run: npm ci
+
+      - name: Probe Linux Node guide lease ownership
+        run: python tests/fixtures/posix-guide-native-lease.py
 
       - name: Install test dependencies
         run: uv sync --project plugin --group dev --python 3.12 --locked
@@ -110,6 +116,23 @@ jobs:
         env:
           PYTHONPATH: plugin/src
         run: uv run --no-project --with pytest --with 'filelock>=4.2.10' python -m pytest tests/test_cli_restart.py -k 'resolve_bash or resolve_npm or windows' -q -o addopts=
+
+      - name: Probe macOS cached launcher drain
+        if: runner.os == 'macOS'
+        run: python tests/fixtures/posix-service-launcher-drain.py
+
+      - name: Probe macOS Node guide lease ownership
+        if: runner.os == 'macOS'
+        run: python tests/fixtures/posix-guide-native-lease.py
+
+      - name: Probe Windows startup lease ownership
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          PYTHONPATH: plugin/src
+        run: |
+          export CS_LEASE_TEST_BASH="$(cygpath -aw "$BASH")"
+          uv run --no-project --with pytest --with 'filelock>=4.2.10' python -m pytest tests/test_windows_startup_lease.py -q -o addopts=
 
       - name: Check native dotenv transactions at minimum and locked filelock
         shell: bash
