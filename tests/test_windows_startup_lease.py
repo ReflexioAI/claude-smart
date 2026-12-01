@@ -147,8 +147,8 @@ def test_windows_shell_owns_lease_after_acquisition_helper_exits(
                     pass
 
 
-def _windows_command_line(pid: int) -> str | None:
-    """Read an isolated Git Bash process from the native process inventory."""
+def _windows_launcher_record(pid: int) -> dict[str, str] | None:
+    """Read ownership evidence for the isolated launcher from the native inventory."""
     process = subprocess.run(
         [
             "powershell.exe",
@@ -158,10 +158,16 @@ def _windows_command_line(pid: int) -> str | None:
             (
                 "$ErrorActionPreference = 'Stop'; "
                 "$entry = Get-CimInstance Win32_Process -Filter "
-                '"ProcessId = $env:PROBE_PID"; '
-                "if ($null -eq $entry) { Write-Output 'null' } "
-                "elseif (!$entry.CommandLine) { throw 'Could not read command line' } "
-                "else { $entry.CommandLine | ConvertTo-Json -Compress }"
+                "\"Name = 'bash.exe' AND ProcessId = $env:PROBE_PID\"; "
+                "if ($null -eq $entry) { Write-Output 'null'; exit }; "
+                "$owner = Invoke-CimMethod -InputObject $entry -MethodName GetOwnerSid; "
+                "if ($owner.ReturnValue -ne 0 -or !$entry.CommandLine "
+                "-or !$entry.CreationDate) { throw 'Could not verify process identity' }; "
+                "@{command_line = $entry.CommandLine; "
+                "created = $entry.CreationDate.ToUniversalTime().ToString('o'); "
+                "owner = $owner.Sid; "
+                "self = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value} "
+                "| ConvertTo-Json -Compress"
             ),
         ],
         env={**os.environ, "PROBE_PID": str(pid)},
@@ -173,39 +179,51 @@ def _windows_command_line(pid: int) -> str | None:
     return json.loads(process.stdout)
 
 
+@pytest.mark.parametrize(
+    ("role", "relative"), (("backend", False), ("backend", True), ("dashboard", True))
+)
 def test_windows_cached_launcher_can_be_replaced_after_in_flight_code_exits(
-    tmp_path: Path, git_bash: str
+    tmp_path: Path, git_bash: str, role: str, relative: bool
 ) -> None:
-    launcher = tmp_path / "backend-service.sh"
+    runtime = tmp_path / "custom marketplace with spaces"
+    scripts = runtime / "scripts"
+    scripts.mkdir(parents=True)
+    launcher = scripts / f"{role}-service.sh"
     original = b"printf 'old-open\n'\nread -r _\nprintf 'old-code\n'\n"
     launcher.write_bytes(original)
-    cached = [git_bash, "--noprofile", "--norc", launcher.as_posix(), "start"]
+    script = f"./scripts/{launcher.name}" if relative else launcher.as_posix()
+    cached = [git_bash, "--noprofile", "--norc", script, "start"]
     with subprocess.Popen(
-        cached, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        cached, cwd=runtime, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     ) as in_flight:
         assert in_flight.stdin is not None
         frames = _stdout_frames(in_flight)
         try:
             assert frames.get(timeout=15) == "old-open"
-            command_line = _windows_command_line(in_flight.pid)
-            assert command_line is not None
-            assert launcher.as_posix() in command_line.replace("\\", "/")
-            assert command_line.endswith(" start")
+            record = _windows_launcher_record(in_flight.pid)
+            assert record is not None
+            assert record["owner"] == record["self"]
+            assert record["created"]
+            command_line = record["command_line"].replace("\\", "/")
+            assert script in command_line and command_line.endswith(" start")
+            if relative:
+                assert runtime.as_posix() not in command_line
             assert launcher.read_bytes() == original
             replacement = tmp_path / "candidate.sh"
             replacement.write_bytes(b"printf 'selected-code\n'\n")
             with pytest.raises(PermissionError):
                 os.replace(replacement, launcher)
             assert in_flight.poll() is None
+            assert _windows_launcher_record(in_flight.pid) == record
             in_flight.stdin.write("finish\n")
             in_flight.stdin.flush()
             assert frames.get(timeout=10) == "old-code"
             assert in_flight.wait(timeout=10) == 0
-            assert _windows_command_line(in_flight.pid) is None
+            assert _windows_launcher_record(in_flight.pid) is None
             assert launcher.read_bytes() == original
             os.replace(replacement, launcher)
             assert subprocess.check_output(
-                cached, text=True, timeout=10
+                cached, cwd=runtime, text=True, timeout=10
             ).splitlines() == ["selected-code"]
         finally:
             if in_flight.poll() is None:
