@@ -199,6 +199,8 @@ When a guide installs multiple integrations together, it prepares one account
 runtime and saves confirmed settings through that runtime's Python interpreter.
 The selected integrations register against it without rebuilding Python or
 the dashboard. A registration can be retried after settings were saved.
+Guided Claude Code and Codex service-start hooks resolve the selected runtime
+when they run and defer to setup during a service handoff.
 If setup stops after selecting a prepared runtime, the next setup resumes
 starting its services before preparing another replacement. Setup retains that
 startup record until the configured local services answer their readiness probes,

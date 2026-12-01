@@ -4055,12 +4055,13 @@ function renderCodexHooksForNode(parsed, pluginRoot, nodePath, readOnly, { share
     [nodePath, runner, ...args, "--runtime-root", pluginRoot].map(quoteCommandPart).join(" ");
   // Dispatch by command content rather than index — entries can be added or
   // reordered without breaking the patch.
+  const service = (type) => shared ? command(type, "--guided-service") : command(type);
   const patchOne = (original) => {
     if (typeof original !== "string") return original;
     if (original.includes("smart-install.sh")) return original;
     if (original.includes("ensure-plugin-root.sh")) return command("ensure-root");
-    if (original.includes("backend-service.sh")) return command("backend");
-    if (original.includes("dashboard-service.sh")) return command("dashboard");
+    if (original.includes("backend-service.sh")) return service("backend");
+    if (original.includes("dashboard-service.sh")) return service("dashboard");
     // Match `hook_entry.sh" codex session-start` and similar — between
     // the script name, the host token, and the subcommand there may be
     // closing quotes plus whitespace, so allow both as separators.
@@ -5060,9 +5061,11 @@ function renderSharedClaudeHooks(path, pluginRoot, readOnly) {
         const match = hook.command?.match(/bash "\$_R\/scripts\/([a-z_-]+\.sh)"(.*)$/);
         if (!match) throw new Error("Unrecognized bundled Claude hook command");
         const [, script, args] = match;
-        const file = join(pluginRoot, "scripts", script);
+        const serviceStart = args.trim() === "start" &&
+          (script === "backend-service.sh" || script === "dashboard-service.sh");
+        const file = join(pluginRoot, "scripts", serviceStart ? "guided-command.sh" : script);
         const target = (isWindows() ? file.replaceAll("\\", "/") : file).replaceAll("'", "'\\''");
-        return [{ ...hook, command: `bash '${target}'${args}` }];
+        return [{ ...hook, command: `bash '${target}'${serviceStart ? ` ${script}` : ""}${args}` }];
       });
     }
   }

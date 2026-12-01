@@ -9,6 +9,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1051,11 +1052,30 @@ def test_packaged_guide_installs_multiple_agents_and_reuses_saved_provider(
     assert "Setup" not in claude_manifest["hooks"]
     assert str(runtime.resolve()) in json.dumps(claude_manifest)
     assert "ensure-plugin-root.sh" not in json.dumps(claude_manifest)
-    assert str(runtime.resolve()) in (cache / "hooks/codex-hooks.json").read_text()
+    claude_commands = [
+        hook["command"]
+        for block in claude_manifest["hooks"]["SessionStart"]
+        for hook in block["hooks"]
+    ]
+    codex_manifest = json.loads((cache / "hooks/codex-hooks.json").read_text())
+    assert str(runtime.resolve()) in json.dumps(codex_manifest)
+    codex_commands = [
+        hook["command"]
+        for block in codex_manifest["hooks"]["SessionStart"]
+        for hook in block["hooks"]
+    ]
+    for service in ("backend", "dashboard"):
+        assert any(
+            command.endswith(f"guided-command.sh' {service}-service.sh start")
+            for command in claude_commands
+        )
+        assert any(
+            shlex.split(command)[2:5] == [service, "--guided-service", "--runtime-root"]
+            for command in codex_commands
+        )
     loader = project / ".opencode/plugins/claude-smart.js"
     if provider_mode == "named":
         assert "Stop" not in claude_manifest["hooks"]
-        codex_manifest = json.loads((cache / "hooks/codex-hooks.json").read_text())
         assert "Stop" not in codex_manifest["hooks"]
         assert "OpenCode: installed" in result.stdout
         assert (
