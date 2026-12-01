@@ -330,6 +330,7 @@ def test_retained_guided_service_uses_account_and_selected_runtime(
         b'. "$root/scripts/_lib.sh"\n'
         b'if claude_smart_admit_guided_service_start "$root"; then\n'
         b'    basename "$(dirname "$root")" > "$HOME/service-generation"\n'
+        b'    node -p \'require("node:os").homedir()\' > "$HOME/service-native-home"\n'
         b"fi\n"
         b"printf '{\"continue\":true}\\n'\n"
     )
@@ -337,7 +338,7 @@ def test_retained_guided_service_uses_account_and_selected_runtime(
     env = {
         **os.environ,
         "HOME": str(caller),
-        "USERPROFILE": str(account),
+        "USERPROFILE": str(caller),
         "BASH": bash,
         "REFLEXIO_URL": "https://unused.invalid/",
     }
@@ -349,7 +350,10 @@ def test_retained_guided_service_uses_account_and_selected_runtime(
         str(REPO_ROOT / "bin/claude-smart.js"),
         str(current),
     ]
-    with running(guide, {**env, "HOME": str(account)}) as (controller, messages):
+    with running(guide, {**env, "HOME": str(account), "USERPROFILE": str(account)}) as (
+        controller,
+        messages,
+    ):
         assert messages.get(timeout=20) == "prepared"
         send(controller, "hold")
         assert messages.get(timeout=20) == "held"
@@ -363,4 +367,7 @@ def test_retained_guided_service_uses_account_and_selected_runtime(
             b'{"continue":true}'
         ]
     assert (account / "service-generation").read_text().strip() == current.parent.name
+    assert (
+        Path((account / "service-native-home").read_text().strip()).resolve() == account
+    )
     assert not (caller / "service-generation").exists()

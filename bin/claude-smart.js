@@ -1975,35 +1975,40 @@ async function runServiceWithProgress(pluginRoot, scriptName, subcommand) {
     5000,
   );
   try {
-    return await new Promise((resolve) => {
-      const child = spawn(bash, [script, subcommand], {
-        cwd: pluginRoot,
-        env: serviceRuntimeEnv(pluginRoot),
-        stdio: "ignore",
-        windowsHide: true,
-        detached: !isWindows(),
-      });
-      trackChild(child, !isWindows());
-      const timeout = setTimeout(async () => {
-        process.stderr.write(
-          `warning: ${scriptName} ${subcommand} timed out; inspect ~/.claude-smart service logs.\n`,
-        );
-        await terminateChildren([[child, !isWindows()]]);
-      }, PLUGIN_SERVICE_TIMEOUT_MS);
-      child.once("error", () => {
-        clearTimeout(timeout);
-        resolve(false);
-      });
-      child.once("exit", (code) => {
-        clearTimeout(timeout);
-        if (code === 78 && scriptName === "backend-service.sh" && subcommand === "preflight") {
+    let succeeded = true;
+    for (const call of serviceCommands(pluginRoot, script, subcommand)) {
+      const success = await new Promise((resolve) => {
+        const child = spawn(bash, call.args, {
+          cwd: pluginRoot,
+          env: call.env,
+          stdio: "ignore",
+          windowsHide: true,
+          detached: !isWindows(),
+        });
+        trackChild(child, !isWindows());
+        const timeout = setTimeout(async () => {
           process.stderr.write(
-            "CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled backend, or select an existing standalone endpoint in Setup.\n",
+            `warning: ${scriptName} ${subcommand} timed out; inspect ~/.claude-smart service logs.\n`,
           );
-        }
-        if (!terminatingOnSignal) resolve(code === 0);
+          await terminateChildren([[child, !isWindows()]]);
+        }, PLUGIN_SERVICE_TIMEOUT_MS);
+        child.once("error", () => {
+          clearTimeout(timeout);
+          resolve(false);
+        });
+        child.once("exit", (code) => {
+          clearTimeout(timeout);
+          if (code === 78 && scriptName === "backend-service.sh" && subcommand === "preflight") {
+            process.stderr.write(
+              "CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled backend, or select an existing standalone endpoint in Setup.\n",
+            );
+          }
+          if (!terminatingOnSignal) resolve(code === 0);
+        });
       });
-    });
+      if (!success) succeeded = false;
+    }
+    return succeeded;
   } finally {
     clearInterval(timer);
   }
@@ -3606,22 +3611,8 @@ function runPluginService(pluginRoot, scriptName, subcommand) {
     process.stderr.write(`warning: ${scriptName} ${subcommand} ${reason}; continuing.\n`);
     return false;
   }
-  const env = serviceRuntimeEnv(pluginRoot);
-  const calls = [{ args: [script, subcommand], env }];
-  // An older Windows service can record its startup PID under the shell's
-  // HOME without binding a port yet. Give its own stop command both state
-  // locations so its existing PID ownership checks can still find it.
-  if (subcommand === "stop" && isWindows() && process.env.HOME &&
-      process.env.HOME !== env.HOME) {
-    // Let Git Bash resolve its own path syntax. Skip the compatibility
-    // command if that home has no state for an earlier launcher.
-    calls.unshift({
-      args: ["-c", '[[ -d "$HOME/.claude-smart" ]] || exit 0; exec "$BASH" "$1" stop', "claude-smart-stop", script],
-      env: { ...env, HOME: process.env.HOME },
-    });
-  }
   let stopped = true;
-  for (const call of calls) {
+  for (const call of serviceCommands(pluginRoot, script, subcommand)) {
     const result = spawnSync(bash, call.args, {
       // Complete an in-flight shutdown before the parent handles Ctrl-C.
       detached: subcommand === "stop",
@@ -4062,6 +4053,30 @@ function serviceRuntimeEnv(pluginRoot) {
   // On Windows, the caller's Git Bash HOME can differ from Node's homedir.
   if (isGuidedPluginRoot(pluginRoot)) env.HOME = homedir();
   return env;
+}
+
+function serviceCommands(pluginRoot, script, subcommand) {
+  const env = serviceRuntimeEnv(pluginRoot);
+  const calls = [{ args: [script, subcommand], env }];
+  // An older Windows service can record its startup PID under the shell's
+  // HOME without binding a port yet. Give its own stop command both state
+  // locations so its existing PID ownership checks can still find it.
+  if (subcommand === "stop" && isWindows() && process.env.HOME &&
+      process.env.HOME !== env.HOME) {
+    // Let Git Bash resolve its own path syntax. Skip the compatibility
+    // command if that home has no state for an earlier launcher.
+    const runLegacyStop = [
+      'state="$HOME/.claude-smart"',
+      'for file in "$state/$2.pid" "$state/$2".*.pid; do',
+      '  if [[ -f "$file" ]]; then exec "$BASH" "$1" stop; fi',
+      'done',
+    ].join("\n");
+    calls.unshift({
+      args: ["-c", runLegacyStop, "claude-smart-stop", script, basename(script, "-service.sh")],
+      env: { ...env, HOME: process.env.HOME },
+    });
+  }
+  return calls;
 }
 
 function nodeArchiveSpec() {

@@ -148,7 +148,7 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
     assert [
         Path(home).resolve()
         for home in (tmp_path / "native-home").read_text().splitlines()
-    ] == [tmp_path.resolve()] * 3
+    ] == [tmp_path.resolve()] * 4
     assert (tmp_path / "calls").read_text().splitlines() == [
         new.parent.name,
         new.parent.name,
@@ -197,6 +197,7 @@ def test_installer_service_home_matches_its_runtime(
     seed_private_bin(actual)
     if guided and action == "stop" and legacy_home_available:
         seed_private_bin(caller)
+        (caller / ".claude-smart/backend.previous.pid").write_text("12345\n")
     launcher.write_bytes(
         PRIVATE_PROBE + b'printf "%s\\n" "$1" > "$HOME/service-called"\n'
     )
