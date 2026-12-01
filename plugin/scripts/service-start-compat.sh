@@ -46,7 +46,8 @@ claude_smart_start_record_snapshot() (
   if [ "$#" -ne 0 ]; then
     [[ "$#" -eq 1 && "$1" == "$lock/pid" && -f "$1" && ! -L "$1" ]] || return 75
     pid="$(cat "$1")" || return 75
-    [[ "$pid" =~ ^[1-9][0-9]{0,8}$ ]] || return 75
+    # An older shell can exit after opening the PID file and before writing.
+    [[ -z "$pid" || "$pid" =~ ^[1-9][0-9]{0,8}$ ]] || return 75
   fi
   printf '%s:%s\n' "$identity" "$pid"
 )

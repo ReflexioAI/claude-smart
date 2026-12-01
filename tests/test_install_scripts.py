@@ -5906,15 +5906,15 @@ def test_backend_respects_recorded_supervisor_lifetime(
             warming.wait(timeout=5)
 
 
-@pytest.mark.parametrize("previous_pid", [None, "999999"])
+@pytest.mark.parametrize("previous_pid", [None, "", "999999"])
 def test_service_lock_recovers_abandoned_record_without_waiting(
     tmp_path: Path, previous_pid: str | None
 ) -> None:
     state_dir = tmp_path / ".claude-smart"
     lock_dir = state_dir / "backend.start.lock"
     lock_dir.mkdir(parents=True)
-    if previous_pid:
-        (lock_dir / "pid").write_text(previous_pid + "\n")
+    if previous_pid is not None:
+        (lock_dir / "pid").write_text(previous_pid + "\n" if previous_pid else "")
 
     env = _isolated_env(tmp_path)
     result = subprocess.run(
