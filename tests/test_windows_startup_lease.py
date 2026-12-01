@@ -146,11 +146,51 @@ def test_windows_shell_owns_lease_after_acquisition_helper_exits(
                     pass
 
 
+def _launcher_allows_delete_sharing(path: Path) -> bool:
+    """Open and close an existing pathname without modifying its contents."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    )
+    create.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = (wintypes.HANDLE,)
+    close.restype = wintypes.BOOL
+    delete_access = 0x00010000
+    share_read_write_delete = 0x7
+    open_existing = 3
+    handle = create(
+        str(path), delete_access, share_read_write_delete, None, open_existing, 0, None
+    )
+    if handle == wintypes.HANDLE(-1).value:
+        error = ctypes.get_last_error()
+        if error == 32:  # ERROR_SHARING_VIOLATION
+            return False
+        raise ctypes.WinError(error)
+    if not close(handle):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return True
+
+
 def test_windows_cached_launcher_can_be_replaced_after_in_flight_code_exits(
     tmp_path: Path, git_bash: str
 ) -> None:
     launcher = tmp_path / "backend-service.sh"
-    launcher.write_bytes(b"printf 'old-open\n'\nread -r _\nprintf 'old-code\n'\n")
+    original = b"printf 'old-open\n'\nread -r _\nprintf 'old-code\n'\n"
+    launcher.write_bytes(original)
+    assert _launcher_allows_delete_sharing(launcher)
+    with pytest.raises(FileNotFoundError):
+        _launcher_allows_delete_sharing(tmp_path / "missing-launcher.sh")
     cached = [git_bash, "--noprofile", "--norc", launcher.as_posix(), "start"]
     with subprocess.Popen(
         cached, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
@@ -159,6 +199,8 @@ def test_windows_cached_launcher_can_be_replaced_after_in_flight_code_exits(
         frames = _stdout_frames(in_flight)
         try:
             assert frames.get(timeout=15) == "old-open"
+            assert not _launcher_allows_delete_sharing(launcher)
+            assert launcher.read_bytes() == original
             replacement = tmp_path / "candidate.sh"
             replacement.write_bytes(b"printf 'selected-code\n'\n")
             with pytest.raises(PermissionError):
@@ -168,6 +210,8 @@ def test_windows_cached_launcher_can_be_replaced_after_in_flight_code_exits(
             in_flight.stdin.flush()
             assert frames.get(timeout=10) == "old-code"
             assert in_flight.wait(timeout=10) == 0
+            assert _launcher_allows_delete_sharing(launcher)
+            assert launcher.read_bytes() == original
             os.replace(replacement, launcher)
             assert subprocess.check_output(
                 cached, text=True, timeout=10
