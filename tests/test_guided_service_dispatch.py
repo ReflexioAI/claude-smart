@@ -43,6 +43,7 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
         (scripts / script).write_bytes(
             PRIVATE_PROBE
             + b'printf "%s\\n" "$(basename "$(dirname "$CLAUDE_PLUGIN_ROOT")")" >> "$HOME/calls"\n'
+            b'node -p \'require("node:os").homedir()\' >> "$HOME/native-home"\n'
             b"printf '{\"continue\":true}\\n'\n"
         )
     env = {
@@ -81,6 +82,7 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
             if hook["command"].endswith(f"{script} start")
         )
         env["HOME"] = str(caller_home)
+        env["USERPROFILE"] = str(caller_home)
         bash = os.environ.get("CLAUDE_SMART_TEST_GIT_BASH") or "bash"
         command = [bash, "-c", hook]
     else:
@@ -133,6 +135,10 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
     selection.unlink()
     run()
     assert not (caller_home / "calls").exists()
+    assert [
+        Path(home).resolve()
+        for home in (tmp_path / "native-home").read_text().splitlines()
+    ] == [tmp_path.resolve()] * 3
     assert (tmp_path / "calls").read_text().splitlines() == [
         new.parent.name,
         new.parent.name,
@@ -143,9 +149,12 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
 @pytest.mark.skipif(
     os.name != "nt", reason="Windows distinguishes HOME and USERPROFILE"
 )
-@pytest.mark.parametrize("guided", [True, False])
+@pytest.mark.parametrize(
+    ("guided", "action"),
+    [(True, "start"), (False, "start"), (True, "stop"), (False, "stop")],
+)
 def test_installer_service_home_matches_its_runtime(
-    tmp_path: Path, guided: bool
+    tmp_path: Path, guided: bool, action: str
 ) -> None:
     node = shutil.which("node")
     git_bash = os.environ.get("CLAUDE_SMART_TEST_GIT_BASH")
@@ -166,20 +175,23 @@ def test_installer_service_home_matches_its_runtime(
     shutil.copy2(REPO_ROOT / "plugin/scripts/_lib.sh", launcher.parent / "_lib.sh")
     actual, other = (account, caller) if guided else (caller, account)
     seed_private_bin(actual)
+    if guided and action == "stop":
+        seed_private_bin(caller)
     launcher.write_bytes(
-        PRIVATE_PROBE + b'printf "%s\\n" "$1" > "$HOME/service-started"\n'
+        PRIVATE_PROBE + b'printf "%s\\n" "$1" > "$HOME/service-called"\n'
     )
     result = subprocess.run(
         [
             node,
             "-e",
             (
-                "const [bin, root] = process.argv.slice(1); "
-                'if (!require(bin).runPluginService(root, "backend-service.sh", "start")) '
+                "const [bin, root, action] = process.argv.slice(1); "
+                'if (!require(bin).runPluginService(root, "backend-service.sh", action)) '
                 "process.exitCode = 1;"
             ),
             str(REPO_ROOT / "bin/claude-smart.js"),
             str(root),
+            action,
         ],
         env={
             **os.environ,
@@ -194,5 +206,8 @@ def test_installer_service_home_matches_its_runtime(
         timeout=20,
     )
     assert result.returncode == 0, result.stderr
-    assert (actual / "service-started").read_text().strip() == "start"
-    assert not (other / "service-started").exists()
+    assert (actual / "service-called").read_text().strip() == action
+    if guided and action == "stop":
+        assert (other / "service-called").read_text().strip() == action
+    else:
+        assert not (other / "service-called").exists()

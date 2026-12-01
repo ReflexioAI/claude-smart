@@ -3381,27 +3381,41 @@ function runPluginService(pluginRoot, scriptName, subcommand) {
     process.stderr.write(`warning: ${scriptName} ${subcommand} ${reason}; continuing.\n`);
     return false;
   }
-  const result = spawnSync(bash, [script, subcommand], {
-    // Complete an in-flight shutdown before the parent handles Ctrl-C.
-    detached: subcommand === "stop",
-    cwd: pluginRoot,
-    env: serviceRuntimeEnv(pluginRoot),
-    stdio: "ignore",
-    windowsHide: true,
-    timeout: PLUGIN_SERVICE_TIMEOUT_MS,
-    killSignal: "SIGTERM",
-  });
-  if (result.error || result.signal) {
-    const reason =
-      result.error && result.error.code === "ETIMEDOUT"
-        ? `timed out after ${PLUGIN_SERVICE_TIMEOUT_MS / 1000}s`
-        : result.error
-          ? result.error.message
-          : `terminated by ${result.signal}`;
-    process.stderr.write(`warning: ${scriptName} ${subcommand} ${reason}; continuing.\n`);
-    return false;
+  const env = serviceRuntimeEnv(pluginRoot);
+  const homes = [env];
+  // An older Windows service can record its startup PID under the shell's
+  // HOME without binding a port yet. Give its own stop command both state
+  // locations so its existing PID ownership checks can still find it.
+  if (subcommand === "stop" && isWindows() && process.env.HOME &&
+      process.env.HOME !== env.HOME) {
+    homes.unshift({ ...env, HOME: process.env.HOME });
   }
-  return result.status === 0;
+  let stopped = true;
+  for (const serviceEnv of homes) {
+    const result = spawnSync(bash, [script, subcommand], {
+      // Complete an in-flight shutdown before the parent handles Ctrl-C.
+      detached: subcommand === "stop",
+      cwd: pluginRoot,
+      env: serviceEnv,
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: PLUGIN_SERVICE_TIMEOUT_MS,
+      killSignal: "SIGTERM",
+    });
+    if (result.error || result.signal) {
+      const reason =
+        result.error && result.error.code === "ETIMEDOUT"
+          ? `timed out after ${PLUGIN_SERVICE_TIMEOUT_MS / 1000}s`
+          : result.error
+            ? result.error.message
+            : `terminated by ${result.signal}`;
+      process.stderr.write(`warning: ${scriptName} ${subcommand} ${reason}; continuing.\n`);
+      stopped = false;
+      continue;
+    }
+    if (result.status !== 0) stopped = false;
+  }
+  return stopped;
 }
 
 function httpProbe(url, timeoutMs = 1000) {
@@ -5063,7 +5077,9 @@ function renderSharedClaudeHooks(path, pluginRoot, readOnly) {
   };
   const home = bashPathLiteral(homedir());
   // Inline assignments run after Git Bash has converted its inherited environment.
-  const serviceHome = isWindows() ? `HOME="$(cygpath -u -- ${home})" ` : `HOME=${home} `;
+  const serviceHome = isWindows()
+    ? `HOME="$(cygpath -u -- ${home})" USERPROFILE=${home} `
+    : `HOME=${home} `;
   const manifest = JSON.parse(readFileSync(path, "utf8"));
   if (readOnly) removePublishHooks(manifest);
   // Setup is the standalone dependency installer. These hooks only launch
