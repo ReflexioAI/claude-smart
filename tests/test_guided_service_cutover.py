@@ -204,6 +204,7 @@ def test_cutover_drains_cached_legacy_launcher(tmp_path: Path, service: str) -> 
     legacy = prior / "scripts" / name
     old_body = (
         b'if [[ "$1" == status ]]; then printf "legacy-status\\n"; exit 0; fi\n'
+        b'if [[ "$1" == stop ]]; then : > "$HOME/stopped"; exit 0; fi\n'
         b'printf "legacy-open\\n"\n'
         b'while [[ ! -f "$HOME/finish-start" ]]; do sleep .05; done\n'
         b'printf "legacy-done\\n"\n'
@@ -267,6 +268,17 @@ def test_cutover_drains_cached_legacy_launcher(tmp_path: Path, service: str) -> 
             assert subprocess.check_output(
                 status, env=env, timeout=20
             ).splitlines() == [b"legacy-status"]
+            previous_home = home / "previous shell home"
+            previous_home.mkdir()
+            stop_env = {**env, "HOME": str(previous_home)}
+            stop = [bash, legacy.as_posix(), "stop"]
+            subprocess.run(
+                [*stop, "--inherited-home"], env=stop_env, check=True, timeout=20
+            )
+            assert (previous_home / "stopped").is_file()
+            assert not (home / "stopped").exists()
+            subprocess.run(stop, env=stop_env, check=True, timeout=20)
+            assert (home / "stopped").is_file()
             selection.write_text(prior.parent.name)
             assert subprocess.check_output(hook, env=env, timeout=20).splitlines() == [
                 b"legacy-open",

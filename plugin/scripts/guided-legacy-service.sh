@@ -7,6 +7,13 @@ state="$(cd "$here/../../.." && pwd -P)"
 bridge="$state/legacy-bridge"
 original="$here/.$launcher.pre-cutover"
 [[ -f "$bridge/home" && ! -L "$bridge/home" ]] || exit 1
+# The installer already found an earlier PID in its inherited shell home.
+# Let the frozen stop inspect it before rebinding ordinary commands.
+if [[ "${1:-}" == stop && "${2:-}" == --inherited-home ]]; then
+    set -- stop
+    . "$original"
+    exit
+fi
 HOME="$(<"$bridge/home")"
 if command -v cygpath >/dev/null 2>&1; then
     HOME="$(cygpath -u -- "$HOME")"

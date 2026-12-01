@@ -4068,7 +4068,7 @@ function serviceCommands(pluginRoot, script, subcommand) {
     const runLegacyStop = [
       'state="$HOME/.claude-smart"',
       'for file in "$state/$2.pid" "$state/$2".*.pid; do',
-      '  if [[ -f "$file" ]]; then exec "$BASH" "$1" stop; fi',
+      '  if [[ -f "$file" ]]; then exec "$BASH" "$1" stop --inherited-home; fi',
       'done',
     ].join("\n");
     calls.unshift({
