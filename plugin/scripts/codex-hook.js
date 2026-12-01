@@ -318,7 +318,9 @@ function runServiceScript(root, scriptName, action, logName) {
   trimLog(path.join(STATE_DIR, logName));
   const bash = bashPath();
   const guided = process.argv.includes("--guided-service");
-  const script = path.join(root, "scripts", guided ? "guided-command.sh" : scriptName);
+  const script = guided
+    ? path.join(root, "scripts", "guided-command.sh")
+    : path.join(root, "scripts", scriptName);
   if (!bash || !fs.existsSync(script)) {
     appendLog(
       logName,
