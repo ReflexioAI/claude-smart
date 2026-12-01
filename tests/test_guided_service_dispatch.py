@@ -2,9 +2,9 @@
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -36,18 +36,40 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
         "CODEX_HOME": str(tmp_path / ".codex"),
     }
     old, new = roots
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required for the guided registration and Codex hook")
+    caller_home = tmp_path / "unrelated home"
+    caller_home.mkdir()
     if host == "claude":
+        rendered = subprocess.check_output(
+            [
+                node,
+                "-e",
+                (
+                    "const [bin, hooks, root] = process.argv.slice(1); "
+                    "process.stdout.write(require(bin).renderSharedClaudeHooks(hooks, root, false));"
+                ),
+                str(REPO_ROOT / "bin/claude-smart.js"),
+                str(REPO_ROOT / "plugin/hooks/hooks.json"),
+                str(old),
+            ],
+            env=env,
+            timeout=15,
+        )
+        manifest = json.loads(rendered)
+        (hook,) = (
+            hook["command"]
+            for group in manifest["hooks"]["SessionStart"]
+            for hook in group["hooks"]
+            if hook["command"].endswith(f"{script} start")
+        )
+        env["HOME"] = str(caller_home)
         bash = os.environ.get("CLAUDE_SMART_TEST_GIT_BASH") or "bash"
-        command = [
-            bash,
-            (old / "scripts/guided-command.sh").as_posix(),
-            script,
-            "start",
-        ]
+        command = [bash, "-c", hook]
     else:
-        node = shutil.which("node")
-        if not node:
-            pytest.skip("node is required for the Codex hook")
+        if os.name == "nt":
+            env["HOME"] = str(caller_home)
         command = [
             node,
             str(old / "scripts/codex-hook.js"),
@@ -94,8 +116,63 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
     run()
     selection.unlink()
     run()
+    assert not (caller_home / "calls").exists()
     assert (tmp_path / "calls").read_text().splitlines() == [
         new.parent.name,
         new.parent.name,
         old.parent.name,
     ]
+
+
+@pytest.mark.skipif(
+    os.name != "nt", reason="Windows distinguishes HOME and USERPROFILE"
+)
+@pytest.mark.parametrize("guided", [True, False])
+def test_installer_service_home_matches_its_runtime(
+    tmp_path: Path, guided: bool
+) -> None:
+    node = shutil.which("node")
+    git_bash = os.environ.get("CLAUDE_SMART_TEST_GIT_BASH")
+    if not node or not git_bash:
+        pytest.skip("requires native Node and Git Bash paths")
+    account = tmp_path.resolve() / "account"
+    caller = tmp_path.resolve() / "caller"
+    caller.mkdir()
+    if guided:
+        root = account / ".claude-smart/guided-runtimes/runtime-Old001/plugin"
+        python = root / ".venv/Scripts/python.exe"
+        python.parent.mkdir(parents=True)
+        python.touch()
+    else:
+        root = account / "standalone/plugin"
+    launcher = root / "scripts/backend-service.sh"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_bytes(b'printf "%s\\n" "$1" > "$HOME/service-started"\n')
+    result = subprocess.run(
+        [
+            node,
+            "-e",
+            (
+                "const [bin, root] = process.argv.slice(1); "
+                'if (!require(bin).runPluginService(root, "backend-service.sh", "start")) '
+                "process.exitCode = 1;"
+            ),
+            str(REPO_ROOT / "bin/claude-smart.js"),
+            str(root),
+        ],
+        env={
+            **os.environ,
+            "HOME": str(caller),
+            "USERPROFILE": str(account),
+            "BASH": git_bash,
+        },
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    actual, other = (account, caller) if guided else (caller, account)
+    assert (actual / "service-started").read_text().strip() == "start"
+    assert not (other / "service-started").exists()

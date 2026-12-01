@@ -1468,7 +1468,7 @@ function pluginServiceStatus(root, scriptName) {
   if (!existsSync(script) || !bash) return "";
   const result = spawnSync(bash, [script, "status"], {
     cwd: root,
-    env: runtimeEnv(),
+    env: serviceRuntimeEnv(root),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
     windowsHide: true,
@@ -1958,7 +1958,7 @@ function runSilentStatus(command, args, options = {}) {
 }
 
 // Use async children during service startup so elapsed progress remains visible.
-async function runServiceWithProgress(pluginRoot, scriptName, subcommand, envOverrides = {}) {
+async function runServiceWithProgress(pluginRoot, scriptName, subcommand) {
   const script = join(pluginRoot, "scripts", scriptName);
   const bash = resolveUsableBash();
   if (!bash || !existsSync(script)) return false;
@@ -1974,7 +1974,7 @@ async function runServiceWithProgress(pluginRoot, scriptName, subcommand, envOve
     return await new Promise((resolve) => {
       const child = spawn(bash, [script, subcommand], {
         cwd: pluginRoot,
-        env: { ...runtimeEnv(), ...envOverrides },
+        env: serviceRuntimeEnv(pluginRoot),
         stdio: "ignore",
         windowsHide: true,
         detached: !isWindows(),
@@ -3370,7 +3370,7 @@ async function runGuidedCommand(command, args) {
     });
 }
 
-function runPluginService(pluginRoot, scriptName, subcommand, envOverrides = {}) {
+function runPluginService(pluginRoot, scriptName, subcommand) {
   const script = join(pluginRoot, "scripts", scriptName);
   if (!existsSync(script)) return false;
   const bash = resolveUsableBash();
@@ -3385,7 +3385,7 @@ function runPluginService(pluginRoot, scriptName, subcommand, envOverrides = {})
     // Complete an in-flight shutdown before the parent handles Ctrl-C.
     detached: subcommand === "stop",
     cwd: pluginRoot,
-    env: { ...runtimeEnv(), ...envOverrides },
+    env: serviceRuntimeEnv(pluginRoot),
     stdio: "ignore",
     windowsHide: true,
     timeout: PLUGIN_SERVICE_TIMEOUT_MS,
@@ -3440,7 +3440,7 @@ function backendServiceStatus(pluginRoot) {
   if (!existsSync(script) || !bash) return "";
   const result = spawnSync(bash, [script, "status"], {
     cwd: pluginRoot,
-    env: runtimeEnv(),
+    env: serviceRuntimeEnv(pluginRoot),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
     windowsHide: true,
@@ -3810,6 +3810,14 @@ function runtimeEnv(extraDirs = []) {
     ...process.env,
     PATH: `${dirs.join(delimiter)}${delimiter}${process.env.PATH || ""}`,
   };
+}
+
+function serviceRuntimeEnv(pluginRoot) {
+  const env = runtimeEnv();
+  // Guided services share the account that owns the selector and settings.
+  // On Windows, the caller's Git Bash HOME can differ from Node's homedir.
+  if (isGuidedPluginRoot(pluginRoot)) env.HOME = homedir();
+  return env;
 }
 
 function nodeArchiveSpec() {
@@ -5049,6 +5057,11 @@ function receivePreparedInstallSettings() {
 }
 
 function renderSharedClaudeHooks(path, pluginRoot, readOnly) {
+  const bashPathLiteral = (file) => {
+    const normalized = isWindows() ? file.replaceAll("\\", "/") : file;
+    return `'${normalized.replaceAll("'", "'\\''")}'`;
+  };
+  const serviceHome = `HOME=${bashPathLiteral(homedir())} `;
   const manifest = JSON.parse(readFileSync(path, "utf8"));
   if (readOnly) removePublishHooks(manifest);
   // Setup is the standalone dependency installer. These hooks only launch
@@ -5064,8 +5077,8 @@ function renderSharedClaudeHooks(path, pluginRoot, readOnly) {
         const serviceStart = args.trim() === "start" &&
           (script === "backend-service.sh" || script === "dashboard-service.sh");
         const file = join(pluginRoot, "scripts", serviceStart ? "guided-command.sh" : script);
-        const target = (isWindows() ? file.replaceAll("\\", "/") : file).replaceAll("'", "'\\''");
-        return [{ ...hook, command: `bash '${target}'${serviceStart ? ` ${script}` : ""}${args}` }];
+        const target = bashPathLiteral(file);
+        return [{ ...hook, command: `${serviceStart ? serviceHome : ""}bash ${target}${serviceStart ? ` ${script}` : ""}${args}` }];
       });
     }
   }
@@ -5910,6 +5923,8 @@ module.exports = {
   ensurePrivateNode,
   ensureUv,
   renderCodexHooksForNode,
+  renderSharedClaudeHooks,
+  runPluginService,
   opencodeScopeConfigPaths,
   removeOpenCodeLegacyEntries,
   openCodeV2LoaderConflicts,

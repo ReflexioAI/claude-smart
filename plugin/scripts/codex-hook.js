@@ -341,6 +341,7 @@ function runServiceScript(root, scriptName, action, logName) {
     cwd: root,
     env: {
       ...process.env,
+      ...(guided ? { HOME } : {}),
       PLUGIN_ROOT: root,
       CLAUDE_PLUGIN_ROOT: root,
       BACKEND_PORT: String(DEFAULT_BACKEND_PORT),
