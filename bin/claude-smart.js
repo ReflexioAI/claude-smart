@@ -3191,17 +3191,19 @@ function guidedServiceCutover() {
     try {
       if (!fstatSync(descriptor).isFile())
         throw new Error("The guided service cutover lease is not a regular file");
+      const invoke = (command, args) =>
+        spawnSync(command, args, { ...options, stdio: ["ignore", "pipe", "pipe", descriptor] });
       const flock = resolveCommand(["flock"]);
-      const perl = !flock && resolveCommand(["perl"]);
-      // Recovery and removal may run with a broken selected interpreter.
-      const [command, args] = flock
-        ? [flock, ["-n", "-E", "75", "-x", "3"]]
-        : perl
-          ? [perl, ["-MFcntl=:flock", "-e",
-              'open(my $lease, "<&=3") or die $!; exit(flock($lease, LOCK_EX | LOCK_NB) ? 0 : ($!{EWOULDBLOCK} ? 75 : 1));']]
-          : [resolveCommand(["python3", "python"]) || pluginPythonPath(root),
-             ["-I", join(scripts, "service-cutover-flock.py"), "exclusive", "3"]];
-      const result = spawnSync(command, args, { ...options, stdio: ["ignore", "pipe", "pipe", descriptor] });
+      let result = flock && invoke(flock, ["-n", "-E", "75", "-x", "3"]);
+      // BusyBox flock lacks -E. Recovery can also run with a broken selected Python.
+      if (!result || result.error || (result.status !== 0 && result.status !== 75)) {
+        const perl = resolveCommand(["perl"]);
+        result = perl
+          ? invoke(perl, ["-MFcntl=:flock", "-e",
+              'open(my $lease, "<&=3") or die $!; exit(flock($lease, LOCK_EX | LOCK_NB) ? 0 : ($!{EWOULDBLOCK} ? 75 : 1));'])
+          : invoke(resolveCommand(["python3", "python"]) || pluginPythonPath(root),
+              ["-I", join(scripts, "service-cutover-flock.py"), "exclusive", "3"]);
+      }
       if (!result.error && result.status === 75) return null;
       if (result.error || result.status !== 0) throw resultError(result);
       acquired = true;
@@ -3497,6 +3499,8 @@ async function runGuidedCommand(command, args) {
         if (action === "uninstall" && !heldPackageLocks.has(GUIDE_INSTALL_LOCK)) {
           holdPackageInstallLock(GUIDE_INSTALL_LOCK, "installation guide");
           await resumeGuidedShutdown(serviceCutover, { retainBaseline: false, replaceUnready: true });
+          const root = activePluginRoot();
+          if (root && isGuidedPluginRoot(root)) await serviceCutover.hold(root);
         }
         if (host === HOST_CODEX && codexPreflightFailure)
           return { code: 1, reason: codexPreflightFailure };
@@ -3531,7 +3535,6 @@ async function runGuidedCommand(command, args) {
                 clearPluginRoot();
                 return ["Shared services stopped; no integrations remain."];
               }
-              serviceCutover.release();
             }
           }
           const [current, global] = withWorkerPath(() => [
@@ -3545,6 +3548,7 @@ async function runGuidedCommand(command, args) {
               "Shared services stopped; no integrations remain in this project/account or global OpenCode config.",
             ];
           }
+          serviceCutover.release();
           // Removal stops only owned services. Repointing lets remaining integrations
           // serve their hooks again without selecting a different learning provider.
           process.stdout.write(

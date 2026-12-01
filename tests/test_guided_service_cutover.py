@@ -96,6 +96,15 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
         python = root / ".venv/bin/python"
         python.parent.mkdir(parents=True)
         python.symlink_to(sys.executable)
+        tool_dir = home / "tool-dir"
+        tool_dir.mkdir()
+        flock = tool_dir / "flock"
+        flock.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" > "$HOME/flock-args"\n'
+            'printf "%s\\n" "flock: unrecognized -E" >&2\nexit 2\n'
+        )
+        flock.chmod(0o755)
+        env["PATH"] = str(tool_dir) + os.pathsep + env["PATH"]
     (root / "guide-prepared-runtime").write_text(root.parent.name)
     (state / "selected").write_text(root.parent.name)
     guide = [
@@ -129,6 +138,8 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
             assert dashboard.wait(timeout=8) == 0
 
         assert guide_messages.get(timeout=20) == "held"
+        if os.name != "nt":
+            assert "-E" in (home / "flock-args").read_text()
         blocked = subprocess.run(
             hook,
             env=env,
