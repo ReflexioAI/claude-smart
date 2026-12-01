@@ -423,7 +423,8 @@ if (typeof process.send === "function") {
         report += log.read_text()
     expected_error = {
         "stale-settings": "Settings changed after confirmation",
-        "invalid-default": "Settings save could not be confirmed",
+        "invalid-default": "Settings save could not be confirmed (exit 1, Cannot update"
+        " settings; check file access and single-line UTF-8 values.)",
         "guide-disconnects": "Installation guide disconnected before settings publication",
         "early-disconnect": "Installation guide disconnected before passing settings",
         "preparation-fails": "uv sync failed",
