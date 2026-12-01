@@ -39,8 +39,9 @@ predecessor_drained() {
       const fs = require("node:fs");
       const [file, selected] = process.argv.slice(1);
       try {
-        const { id } = JSON.parse(fs.readFileSync(file, "utf8"));
-        if (typeof id !== "string" || !/^runtime-[a-zA-Z0-9]{6}$/.test(id) || id === selected)
+        const { id, root } = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (typeof id !== "string" || !/^runtime-[a-zA-Z0-9]{6}$/.test(id) ||
+            (id === selected && root !== null))
           process.exitCode = 1;
       } catch (error) {
         if (error.code !== "ENOENT") process.exitCode = 1;

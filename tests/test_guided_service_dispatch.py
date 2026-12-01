@@ -118,6 +118,11 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
     run()
     assert not (tmp_path / "calls").exists()
 
+    # An interrupted first setup has no predecessor to drain.
+    shutdown.write_text(json.dumps({"id": new.parent.name, "root": None}))
+    run()
+    shutdown.write_text(json.dumps({"id": new.parent.name, "root": str(old)}))
+
     # A selected runtime may retry startup after the predecessor was stopped.
     startup.write_text(new.parent.name)
     run()
@@ -140,6 +145,7 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
         for home in (tmp_path / "native-home").read_text().splitlines()
     ] == [tmp_path.resolve()] * 3
     assert (tmp_path / "calls").read_text().splitlines() == [
+        new.parent.name,
         new.parent.name,
         new.parent.name,
         old.parent.name,
