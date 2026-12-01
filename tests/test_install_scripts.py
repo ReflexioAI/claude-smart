@@ -1427,7 +1427,12 @@ def _fake_claude_code_package(tmp_path: Path, smart_install: str) -> Path:
         shutil.copy2(REPO_ROOT / "plugin" / name, package_root / "plugin" / name)
     # Shared Node preparation invokes the real import-light repair owner.
     _copy_prepared_policy_owner(package_root / "plugin")
-    shutil.copy2(REPO_ROOT / "plugin/scripts/guided-command.sh", scripts)
+    for name in (
+        "guided-command.sh",
+        "service-cutover-flock.py",
+        "service-cutover-lock.ps1",
+    ):
+        shutil.copy2(REPO_ROOT / "plugin/scripts" / name, scripts)
     # Local guided setup prepares the same complete runtime for every host.
     # Exercise real hook rendering and native admission, rather than stubbing
     # their validation as a successful settings publication.

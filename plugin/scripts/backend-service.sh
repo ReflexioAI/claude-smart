@@ -896,6 +896,9 @@ case "$CMD" in
     if [ "${CLAUDE_SMART_BACKEND_AUTOSTART:-1}" = "0" ]; then
       emit_ok; exit 0
     fi
+    if ! claude_smart_admit_guided_service_start "$PLUGIN_ROOT"; then
+      emit_ok; exit 0
+    fi
     if ! claude_smart_service_lock "backend"; then
       if wait_for_health backend_current_or_compatible 3 1; then
         embedding_current_or_compatible || log_embedding_degraded

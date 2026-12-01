@@ -3028,7 +3028,73 @@ function pendingStartupId() {
   }
 }
 
-async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = false } = {}) {
+// Shared locks belong to service scripts; the guide holds an exclusive one
+// from its last predecessor observation through the durable shutdown receipt.
+function guidedServiceCutover() {
+  let release;
+
+  function tryAcquire(root) {
+    const path = join(realpathSync(GUIDED_RUNTIME_DIR), "service-cutover.lease");
+    if (pathEntryExists(path) && !lstatSync(path).isFile())
+      throw new Error("The guided service cutover lease is not a regular file");
+    const scripts = join(PACKAGE_ROOT, "plugin", "scripts");
+    const options = { env: runtimeEnv(), encoding: "utf8", windowsHide: true, timeout: PLUGIN_SERVICE_TIMEOUT_MS };
+    const resultError = (result) => result.error || new Error(
+      `Could not acquire the guided service cutover lease${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ""}`,
+    );
+    if (isWindows()) {
+      const invoke = (args) => spawnSync("powershell.exe", [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", join(scripts, "service-cutover-lock.ps1"),
+        "-LeasePath", path, "-OwnerPid", String(process.pid), ...args,
+      ], options);
+      const result = invoke([]);
+      if (!result.error && result.status === 75) return null;
+      const handle = result.stdout?.trim();
+      if (result.error || result.status !== 0 || !/^[1-9][0-9]*$/.test(handle || ""))
+        throw resultError(result);
+      return () => {
+        const closed = invoke(["-ReleaseHandle", handle]);
+        if (closed.error || closed.status !== 0)
+          throw closed.error || new Error("Could not release the guided service cutover lease");
+      };
+    }
+    const descriptor = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+    let acquired = false;
+    try {
+      if (!fstatSync(descriptor).isFile())
+        throw new Error("The guided service cutover lease is not a regular file");
+      const result = spawnSync(pluginPythonPath(root), [
+        "-I", join(scripts, "service-cutover-flock.py"), "exclusive", "3",
+      ], { ...options, stdio: ["ignore", "pipe", "pipe", descriptor] });
+      if (!result.error && result.status === 75) return null;
+      if (result.error || result.status !== 0) throw resultError(result);
+      acquired = true;
+      return () => closeSync(descriptor);
+    } finally {
+      if (!acquired) closeSync(descriptor);
+    }
+  }
+
+  return {
+    async hold(root) {
+      if (release) return;
+      const deadline = Date.now() + PLUGIN_SERVICE_TIMEOUT_MS;
+      while (!(release = tryAcquire(root))) {
+        if (Date.now() >= deadline)
+          throw new Error("Guided services are still starting. Wait for those hooks to finish, then rerun setup.");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    },
+    release() {
+      if (!release) return;
+      release();
+      release = undefined;
+    },
+  };
+}
+
+async function resumeGuidedShutdown(serviceCutover, { retainBaseline = true, replaceUnready = false } = {}) {
   const pending = readGuidedShutdown();
   const startup = pendingStartupId();
   if (!pending && !startup) return {};
@@ -3041,6 +3107,7 @@ async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = fa
       throw new Error("The pending shared service shutdown record is invalid");
     const target = join(realpathSync(GUIDED_RUNTIME_DIR), pending.id, "plugin");
     if (current === target) {
+      await serviceCutover.hold(target);
       if (!pathEntryExists(GUIDED_SELECTED_RUNTIME)) recordGuidedSelection(target);
       if (pending.root && startup !== pending.id && pending.predecessorStopped !== true) {
         if (!existsSync(join(pending.root, "scripts", "backend-service.sh")))
@@ -3052,6 +3119,7 @@ async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = fa
             // leaves the existing recovery record usable.
             forcePluginRoot(pending.root);
             rmSync(GUIDED_PENDING_SHUTDOWN);
+            serviceCutover.release();
             return retainBaseline ? { baseline: { root: pending.root, status: pending.status } } : {};
           }
           throw new Error(
@@ -3064,6 +3132,7 @@ async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = fa
       // Publish forward recovery before discarding the predecessor record.
       writeGuidedRecord(GUIDED_PENDING_STARTUP, pending.id);
       rmSync(GUIDED_PENDING_SHUTDOWN);
+      serviceCutover.release();
       return recoverSelectedStartup(target);
     }
     if (current !== pending.root) {
@@ -3106,7 +3175,7 @@ async function refreshSelectedServices(root, setup, { restart = true } = {}) {
   return startAndReportServices(root, setup, { summaryOnly: true, restart });
 }
 
-async function prepareGuidedRuntime(config, options, settings, baseline) {
+async function prepareGuidedRuntime(config, options, settings, baseline, serviceCutover) {
   verifySettingsOwnerBundle();
   assertSupportedRuntimePlatform();
   const openCodeArgs = options.global ? ["--global"] : [];
@@ -3182,6 +3251,7 @@ async function prepareGuidedRuntime(config, options, settings, baseline) {
       assertOpenCodeRuntimeEntry(pluginRoot);
       openCode = planScopedOpenCode(openCodeArgs, directory);
     }
+    await serviceCutover.hold(pluginRoot);
     const previous = baseline || observePreviousServices();
     recordGuidedShutdown({ id }, previous);
     await publishFromPreparedRuntime(pluginRoot, settings, openCode?.loader, { guideWorker: false });
@@ -3208,6 +3278,7 @@ async function runGuidedCommand(command, args) {
   );
   let deferredSettings;
   let preparedRuntime;
+  const serviceCutover = guidedServiceCutover();
   let codexPreflightFailure;
   // Use worker PATH for host discovery without affecting caller-first learning settings.
   const withWorkerPath = (inspect) => {
@@ -3243,12 +3314,12 @@ async function runGuidedCommand(command, args) {
           });
         }
         holdPackageInstallLock(GUIDE_INSTALL_LOCK, "installation guide");
-        const { baseline } = await resumeGuidedShutdown({ replaceUnready: true });
+        const { baseline } = await resumeGuidedShutdown(serviceCutover, { replaceUnready: true });
         const settings = planInstallSettings(config, captured, saved);
         // Recovery keeps the previous generation intact until registration is
         // complete, even when the user retries with just one host.
         if (config.backend === "local" || multipleHosts || baseline || pathEntryExists(GUIDED_SELECTED_RUNTIME)) {
-          preparedRuntime = await prepareGuidedRuntime(config, options, settings, baseline);
+          preparedRuntime = await prepareGuidedRuntime(config, options, settings, baseline, serviceCutover);
           return;
         }
         if (config.hosts.length === 1 && [HOST_CODEX, HOST_OPENCODE].includes(config.hosts[0])) {
@@ -3282,7 +3353,7 @@ async function runGuidedCommand(command, args) {
       runHost: async (action, host, options, label) => {
         if (action === "uninstall" && !heldPackageLocks.has(GUIDE_INSTALL_LOCK)) {
           holdPackageInstallLock(GUIDE_INSTALL_LOCK, "installation guide");
-          await resumeGuidedShutdown({ retainBaseline: false, replaceUnready: true });
+          await resumeGuidedShutdown(serviceCutover, { retainBaseline: false, replaceUnready: true });
         }
         if (host === HOST_CODEX && codexPreflightFailure)
           return { code: 1, reason: codexPreflightFailure };
@@ -3308,6 +3379,7 @@ async function runGuidedCommand(command, args) {
           if (isGuidedPluginRoot(root)) {
             const survivors = installedPluginRoots(codexSurvivors, claudePlugins);
             if (!survivors.includes(root)) {
+              await serviceCutover.hold(root);
               const { status } = observePreviousServices();
               await stopServicesForInstall(root, status);
               root = survivors[0];
@@ -3316,6 +3388,7 @@ async function runGuidedCommand(command, args) {
                 clearPluginRoot();
                 return ["Shared services stopped; no integrations remain."];
               }
+              serviceCutover.release();
             }
           }
           const [current, global] = withWorkerPath(() => [
@@ -3347,7 +3420,7 @@ async function runGuidedCommand(command, args) {
             throw new Error(`Account settings and registrations were saved, but runtime selection failed: ${error.message}`, { cause: error });
           }
           commitInstallState();
-          const cutover = await resumeGuidedShutdown();
+          const cutover = await resumeGuidedShutdown(serviceCutover);
           if (cutover.completed) return cutover.summary;
         }
         let setup;
@@ -3363,7 +3436,11 @@ async function runGuidedCommand(command, args) {
       },
     })
     .finally(() => {
-      releasePackageInstallLock(GUIDE_INSTALL_LOCK);
+      try {
+        serviceCutover.release();
+      } finally {
+        releasePackageInstallLock(GUIDE_INSTALL_LOCK);
+      }
       // Keypress listeners can keep the TTY alive after the last prompt. Release
       // it only when the whole guide finishes; later prompts still need stdin.
       if (process.stdin.isTTY) process.stdin.destroy();
@@ -5948,6 +6025,7 @@ module.exports = {
   renderCodexHooksForNode,
   renderSharedClaudeHooks,
   runPluginService,
+  guidedServiceCutover,
   opencodeScopeConfigPaths,
   removeOpenCodeLegacyEntries,
   openCodeV2LoaderConflicts,
