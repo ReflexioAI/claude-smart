@@ -339,11 +339,31 @@ def test_windows_service_starts_through_git_forwarding_bash(tmp_path):
     ):
         shutil.copyfile(ROOT / "scripts" / name, scripts / name)
     (scripts / "dashboard-service.sh").write_text(
-        'root="$(cd "$(dirname "$0")/.." && pwd -P)"\n'
-        '. "$root/scripts/_lib.sh"\n'
-        'claude_smart_admit_service_start "$root" dashboard || exit $?\n'
-        'claude_smart_service_lock dashboard "$root" || exit $?\n'
-        ': > "$HOME/started"\n'
+        r"""
+exec > "$HOME/forwarding-trace" 2>&1
+set -x
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$root/scripts/_lib.sh"
+record_processes() {
+    local owner
+    owner=$(ps -p "$$" | awk 'NR==2 {print $4}')
+    OWNER="$owner" powershell.exe -NoProfile -NonInteractive -Command '
+$entry = Get-CimInstance Win32_Process -Filter "ProcessId = $env:OWNER";
+if ($entry) {
+    $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($entry.ParentProcessId)";
+    $entry, $parent | Select-Object ProcessId,ParentProcessId,CreationDate,ExecutablePath,Name |
+        ConvertTo-Json -Compress;
+}
+'
+}
+claude_smart_admit_service_start "$root" dashboard || {
+    status=$?; record_processes; exit "$status"
+}
+claude_smart_service_lock dashboard "$root" || {
+    status=$?; record_processes; exit "$status"
+}
+: > "$HOME/started"
+"""
     )
     result = subprocess.run(
         [
@@ -365,5 +385,9 @@ def test_windows_service_starts_through_git_forwarding_bash(tmp_path):
         check=False,
         timeout=35,
     )
-    assert result.returncode == 0, result
+    trace = tmp_path / "forwarding-trace"
+    assert result.returncode == 0, (
+        result,
+        trace.read_text()[-9000:] if trace.exists() else "",
+    )
     assert (tmp_path / "started").is_file()
