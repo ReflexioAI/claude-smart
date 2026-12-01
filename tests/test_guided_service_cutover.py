@@ -92,7 +92,13 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
         python.symlink_to(sys.executable)
     (root / "guide-prepared-runtime").write_text(root.parent.name)
     (state / "selected").write_text(root.parent.name)
-    guide = [node, "-e", INSTALLER, str(REPO_ROOT / "bin/claude-smart.js"), str(root)]
+    guide = [
+        node,
+        "-e",
+        INSTALLER,
+        str(REPO_ROOT / "bin/claude-smart.js"),
+        str(root.parent / "missing-python"),
+    ]
     hook = [bash, "-c", HOOK, "hook", root.as_posix()]
 
     with running(guide, env) as (controller, guide_messages):
@@ -143,3 +149,77 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
             assert successor_messages.get(timeout=20) == "admitted"
             send(successor, "finish")
             assert successor.wait(timeout=8) == 0
+
+
+@pytest.mark.parametrize("service", ("backend", "dashboard"))
+def test_cutover_drains_cached_legacy_launcher(tmp_path: Path, service: str) -> None:
+    node = shutil.which("node")
+    bash = (
+        os.environ.get("CLAUDE_SMART_TEST_GIT_BASH") if os.name == "nt" else "/bin/bash"
+    )
+    if not node or not bash or (os.name != "nt" and not shutil.which("lsof")):
+        pytest.skip("requires native service launch and drain tools")
+    home = tmp_path.resolve()
+    state = home / ".claude-smart/guided-runtimes"
+    prior = state / "runtime-Old001/plugin"
+    successor = state / "runtime-New001/plugin"
+    name = f"{service}-service.sh"
+    for root in (prior, successor):
+        (root / "scripts").mkdir(parents=True)
+        (root / "guide-prepared-runtime").write_text(root.parent.name)
+    (successor / "guide-service-cutover").write_text(successor.parent.name)
+    selection = state / "selected"
+    selection.write_text(prior.parent.name)
+    legacy = prior / "scripts" / name
+    old_body = (
+        b'if [[ "$1" == status ]]; then printf "legacy-status\\n"; exit 0; fi\n'
+        b'printf "legacy-open\\n"\n'
+        b'while [[ ! -f "$HOME/finish-start" ]]; do sleep .05; done\n'
+        b'printf "legacy-done\\n"\n'
+    )
+    legacy.write_bytes(old_body)
+    legacy.chmod(0o755)
+    (successor / "scripts" / name).write_bytes(b'printf "successor\\n"\n')
+    hook = [bash, legacy.as_posix(), "start"]
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "BASH": bash}
+    guide = [
+        node,
+        "-e",
+        INSTALLER,
+        str(REPO_ROOT / "bin/claude-smart.js"),
+        str(successor),
+    ]
+    with running(hook, env) as (cached, cached_messages):
+        assert cached_messages.get(timeout=20) == "legacy-open"
+        with running(guide, env) as (controller, guide_messages):
+            assert guide_messages.get(timeout=20) == "prepared"
+            send(controller, "hold")
+            with pytest.raises(Empty):
+                guide_messages.get(timeout=0.5)
+            (home / "finish-start").touch()
+            assert cached_messages.get(timeout=20) == "legacy-done"
+            assert cached.wait(timeout=10) == 0
+            assert guide_messages.get(timeout=20) == "held"
+            archived = legacy.parent / f".{name}.pre-cutover"
+            assert archived.read_bytes() == old_body
+            assert os.access(legacy, os.X_OK)
+            assert subprocess.check_output(hook, env=env, timeout=20).splitlines() == [
+                b'{"continue":true}'
+            ]
+            selection.write_text(successor.parent.name)
+            send(controller, "release")
+            assert guide_messages.get(timeout=20) == "released"
+            assert subprocess.check_output(hook, env=env, timeout=20).splitlines() == [
+                b"successor"
+            ]
+            # A retained status command keeps its root. After rollback the
+            # retained start command also routes to the frozen implementation.
+            status = [bash, legacy.as_posix(), "status"]
+            assert subprocess.check_output(
+                status, env=env, timeout=20
+            ).splitlines() == [b"legacy-status"]
+            selection.write_text(prior.parent.name)
+            assert subprocess.check_output(hook, env=env, timeout=20).splitlines() == [
+                b"legacy-open",
+                b"legacy-done",
+            ]

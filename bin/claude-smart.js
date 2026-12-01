@@ -37,6 +37,7 @@ const {
   accessSync,
   copyFileSync,
   lstatSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -2923,11 +2924,11 @@ function stageOpenCodeRegistration(loader, runtime) {
   writeGuidedRecord(`${binding}.pending`, JSON.stringify({ path: loader, id: runtime.id }));
 }
 
-function writeGuidedRecord(binding, contents) {
+function writeGuidedRecord(binding, contents, mode = 0o600) {
   mkdirSync(dirname(binding), { recursive: true, mode: 0o700 });
   const candidate = uniquePackagePath(binding, ".record");
   try {
-    writeFileSync(candidate, contents, { flag: "wx", mode: 0o600 });
+    writeFileSync(candidate, contents, { flag: "wx", mode });
     renameSync(candidate, binding);
   } finally {
     rmSync(candidate, { force: true });
@@ -3028,6 +3029,102 @@ function pendingStartupId() {
   }
 }
 
+// Bind cached commands in prepared account generations to the same lease.
+// POSIX allows replacement with open readers, so retain the original inode
+// and drain those readers. Git Bash on Windows denies replacing an open script.
+async function fenceLegacyGuidedStarts(deadline) {
+  const state = realpathSync(GUIDED_RUNTIME_DIR);
+  const bundled = join(PACKAGE_ROOT, "plugin", "scripts");
+  const launches = [];
+  for (const entry of readdirSync(state, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^runtime-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
+    const root = join(state, entry.name, "plugin");
+    const prepared = join(root, "guide-prepared-runtime");
+    const capable = join(root, "guide-service-cutover");
+    if (!pathEntryExists(prepared) || !lstatSync(prepared).isFile() ||
+        realpathSync(root) !== root || readFileSync(prepared, "utf8") !== entry.name) continue;
+    if (pathEntryExists(capable) && lstatSync(capable).isFile() &&
+        readFileSync(capable, "utf8") === entry.name) continue;
+    const scripts = join(root, "scripts");
+    if (!pathEntryExists(scripts) || realpathSync(scripts) !== scripts) continue;
+    for (const name of ["backend-service.sh", "dashboard-service.sh"]) {
+      const live = join(scripts, name);
+      if (pathEntryExists(live)) launches.push({ live, backup: join(scripts, `.${name}.pre-cutover`) });
+    }
+  }
+  if (!launches.length) return;
+  const lsof = isWindows() ? null : resolveCommand(["lsof"]);
+  if (!isWindows() && !lsof)
+    throw new Error("lsof is needed to check that older guided service launchers have finished");
+
+  const bridge = join(state, "legacy-bridge");
+  mkdirSync(bridge, { recursive: true, mode: 0o700 });
+  if (realpathSync(bridge) !== bridge)
+    throw new Error("The cached guided service bridge must be inside the account runtime directory");
+  const wrapper = readFileSync(join(bundled, "guided-legacy-service.sh"));
+  const publish = (file, contents) => {
+    const dest = join(bridge, file);
+    if (pathEntryExists(dest)) {
+      if (!lstatSync(dest).isFile()) throw new Error(`Invalid guided service bridge file: ${dest}`);
+      if (readFileSync(dest).equals(contents)) return;
+    }
+    writeGuidedRecord(dest, contents);
+  };
+  publish("home", Buffer.from(homedir()));
+  for (const file of ["service-cutover-lock.ps1", "service-cutover-flock.py"]) {
+    publish(file, readFileSync(join(bundled, file)));
+  }
+
+  const wait = async () => {
+    if (Date.now() >= deadline)
+      throw new Error("An older guided service launcher is still running. Rerun setup after it finishes.");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  };
+
+  for (const { live, backup } of launches) {
+    for (;;) {
+      try {
+        const currentFile = lstatSync(live);
+        if (!currentFile.isFile())
+          throw new Error(`Cached service launcher is not a regular file: ${live}`);
+        const current = readFileSync(live);
+        if (pathEntryExists(backup)) {
+          if (!lstatSync(backup).isFile() ||
+              (!current.equals(wrapper) && !current.equals(readFileSync(backup)))) {
+            throw new Error(`Cached service launcher changed during migration: ${live}`);
+          }
+        } else {
+          if (current.equals(wrapper))
+            throw new Error(`Original cached service launcher is missing: ${live}`);
+          linkSync(live, backup);
+        }
+        if (!current.equals(wrapper)) writeGuidedRecord(live, wrapper, currentFile.mode & 0o777);
+        break;
+      } catch (error) {
+        if (!isWindows() || !["EBUSY", "EACCES", "EPERM"].includes(error?.code)) throw error;
+        await wait();
+      }
+    }
+  }
+  if (lsof) {
+    for (const { backup } of launches) {
+      for (;;) {
+        const result = spawnSync(lsof, ["-nP", "-t", backup], {
+          encoding: "utf8", timeout: PLUGIN_SERVICE_TIMEOUT_MS, env: runtimeEnv(),
+        });
+        const owners = result.stdout?.trim();
+        const finished = result.status === 1 && owners === "";
+        const running = result.status === 0 && /^[0-9]+(?:\r?\n[0-9]+)*$/.test(owners || "");
+        if (result.error || result.stderr?.trim() || (!finished && !running)) {
+          throw new Error(`Could not establish that cached service launcher has finished: ${backup}`, { cause: result.error });
+        }
+        if (finished) break;
+        await wait();
+      }
+    }
+  }
+}
+
 // Shared locks belong to service scripts; the guide holds an exclusive one
 // from its last predecessor observation through the durable shutdown receipt.
 function guidedServiceCutover() {
@@ -3064,9 +3161,17 @@ function guidedServiceCutover() {
     try {
       if (!fstatSync(descriptor).isFile())
         throw new Error("The guided service cutover lease is not a regular file");
-      const result = spawnSync(pluginPythonPath(root), [
-        "-I", join(scripts, "service-cutover-flock.py"), "exclusive", "3",
-      ], { ...options, stdio: ["ignore", "pipe", "pipe", descriptor] });
+      const flock = resolveCommand(["flock"]);
+      const perl = !flock && resolveCommand(["perl"]);
+      // Recovery and removal may run with a broken selected interpreter.
+      const [command, args] = flock
+        ? [flock, ["-n", "-E", "75", "-x", "3"]]
+        : perl
+          ? [perl, ["-MFcntl=:flock", "-e",
+              'open(my $lease, "<&=3") or die $!; exit(flock($lease, LOCK_EX | LOCK_NB) ? 0 : ($!{EWOULDBLOCK} ? 75 : 1));']]
+          : [resolveCommand(["python3", "python"]) || pluginPythonPath(root),
+             ["-I", join(scripts, "service-cutover-flock.py"), "exclusive", "3"]];
+      const result = spawnSync(command, args, { ...options, stdio: ["ignore", "pipe", "pipe", descriptor] });
       if (!result.error && result.status === 75) return null;
       if (result.error || result.status !== 0) throw resultError(result);
       acquired = true;
@@ -3085,6 +3190,7 @@ function guidedServiceCutover() {
           throw new Error("Guided services are still starting. Wait for those hooks to finish, then rerun setup.");
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
+      await fenceLegacyGuidedStarts(deadline);
     },
     release() {
       if (!release) return;
@@ -3224,6 +3330,7 @@ async function prepareGuidedRuntime(config, options, settings, baseline, service
     }
     // Only the guide may replace the dependencies of a prepared generation.
     writeFileSync(join(pluginRoot, "guide-prepared-runtime"), id, { flag: "wx", mode: 0o600 });
+    writeFileSync(join(pluginRoot, "guide-service-cutover"), id, { flag: "wx", mode: 0o600 });
     const readOnly = settings.request.updates[CLAUDE_SMART_READ_ONLY_ENV] === "1";
     if (config.hosts.includes(HOST_CLAUDE_CODE)) {
       const hooks = renderSharedClaudeHooks(join(pluginRoot, "hooks", "hooks.json"), pluginRoot, readOnly);
