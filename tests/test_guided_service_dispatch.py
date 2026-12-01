@@ -25,9 +25,9 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
         (root / "pyproject.toml").touch()
         for name in ("codex-hook.js", "guided-command.sh"):
             shutil.copy2(REPO_ROOT / "plugin/scripts" / name, scripts / name)
-        (scripts / script).write_text(
-            'printf "%s\\n" "$CLAUDE_PLUGIN_ROOT" >> "$HOME/calls"\n'
-            "printf '{\"continue\":true}\\n'\n"
+        (scripts / script).write_bytes(
+            b'printf "%s\\n" "$(basename "$(dirname "$CLAUDE_PLUGIN_ROOT")")" >> "$HOME/calls"\n'
+            b"printf '{\"continue\":true}\\n'\n"
         )
     env = {
         **os.environ,
@@ -37,7 +37,13 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
     }
     old, new = roots
     if host == "claude":
-        command = ["bash", str(old / "scripts/guided-command.sh"), script, "start"]
+        bash = os.environ.get("CLAUDE_SMART_TEST_GIT_BASH") or "bash"
+        command = [
+            bash,
+            (old / "scripts/guided-command.sh").as_posix(),
+            script,
+            "start",
+        ]
     else:
         node = shutil.which("node")
         if not node:
@@ -65,19 +71,31 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
         assert json.loads(result.stdout)["continue"] is True
 
     selection = state / "selected"
+    shutdown = state / "pending-shutdown.json"
+    startup = state / "pending-startup"
     selection.write_text(new.parent.name)
-    for marker in ("pending-shutdown.json", "pending-startup"):
-        path = state / marker
-        path.touch()
-        run()
-        path.unlink()
+    shutdown.write_text(json.dumps({"id": new.parent.name}))
+    run()
     assert not (tmp_path / "calls").exists()
 
+    # A selected runtime may retry startup after the predecessor was stopped.
+    startup.write_text(new.parent.name)
     run()
+    shutdown.unlink()
+    run()
+    startup.unlink()
+
+    # A failed registration for an unselected candidate does not hold the predecessor.
     selection.write_text(old.parent.name)
+    shutdown.write_text(json.dumps({"id": new.parent.name}))
     run()
+    shutdown.unlink()
     selection.write_text("invalid")
     run()
     selection.unlink()
     run()
-    assert (tmp_path / "calls").read_text().splitlines() == [str(new), str(old)]
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        new.parent.name,
+        new.parent.name,
+        old.parent.name,
+    ]
