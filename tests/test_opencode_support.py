@@ -3836,3 +3836,55 @@ def shutil_which_node() -> str | None:
     import shutil
 
     return shutil.which("node")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="test drives a POSIX OpenCode session")
+def test_retained_opencode_session_starts_selected_services(tmp_path: Path) -> None:
+    if shutil_which_node() is None:
+        pytest.skip("node is not installed")
+    account = tmp_path.resolve() / "account"
+    caller = tmp_path.resolve() / "caller"
+    caller.mkdir()
+    state = account / ".claude-smart/guided-runtimes"
+    retained = state / "runtime-Old001/plugin"
+    selected = state / "runtime-New001/plugin"
+    for root in (retained, selected):
+        _write_minimal_plugin_root(root)
+        (root / "guide-prepared-runtime").write_text(root.parent.name)
+        (root / "guide-service-cutover").write_text(root.parent.name)
+        (root / "guide-service-account-home").write_text(str(account))
+    import_path = _copy_opencode_dist(retained)
+    (state / "selected").write_text(selected.parent.name)
+    for name in ("_lib.sh", "guided-command.sh", "guided-service-state.sh"):
+        shutil.copy2(REPO_ROOT / "plugin/scripts" / name, retained / "scripts" / name)
+    for service in ("backend", "dashboard"):
+        script = f"{service}-service.sh"
+        shutil.copy2(
+            REPO_ROOT / "plugin/scripts" / script, retained / "scripts" / script
+        )
+        (selected / "scripts" / script).write_text(
+            f'printf "%s\\n" "$CLAUDE_PLUGIN_ROOT" > "$HOME/{service}-runtime"\n'
+        )
+    report = tmp_path / "session-runtime"
+    (retained / "scripts/hook_entry.sh").write_text(
+        f'printf "%s\\n" "$CLAUDE_PLUGIN_ROOT" > {shlex.quote(str(report))}\n'
+    )
+    result = _run_node_script(
+        f"""
+        process.env.HOME = {json.dumps(str(caller))};
+        process.env.CLAUDE_SMART_PLUGIN_ROOT = {json.dumps(str(retained))};
+        process.env.REFLEXIO_URL = "https://unused.invalid/";
+        import({json.dumps(import_path.as_uri())}).then(async (module) => {{
+          const plugin = await module.default.server({{directory: {json.dumps(str(tmp_path))}}});
+          await plugin.event({{event: {{type: "session.created", properties: {{sessionID: "kept"}}}}}});
+        }}).catch((error) => {{ console.error(error); process.exitCode = 1; }});
+        """,
+        timeout=30,
+    )
+    assert result is not None and result.returncode == 0, (
+        result.stderr if result else ""
+    )
+    assert report.read_text().strip() == str(retained)
+    for service in ("backend", "dashboard"):
+        assert (account / f"{service}-runtime").read_text().strip() == str(selected)
+        assert not (caller / f"{service}-runtime").exists()

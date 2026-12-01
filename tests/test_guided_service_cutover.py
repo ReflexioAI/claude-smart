@@ -106,6 +106,7 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
         flock.chmod(0o755)
         env["PATH"] = str(tool_dir) + os.pathsep + env["PATH"]
     (root / "guide-prepared-runtime").write_text(root.parent.name)
+    (root / "guide-service-cutover").write_text(root.parent.name)
     (state / "selected").write_text(root.parent.name)
     guide = [
         node,
@@ -286,3 +287,80 @@ def test_cutover_drains_cached_legacy_launcher(tmp_path: Path, service: str) -> 
             assert legacy.read_bytes() == cached_entry
             send(controller, "release")
             assert guide_messages.get(timeout=20) == "released"
+
+
+@pytest.mark.parametrize("service", ("backend", "dashboard"))
+def test_retained_guided_service_uses_account_and_selected_runtime(
+    tmp_path: Path, service: str
+) -> None:
+    node = shutil.which("node")
+    bash = (
+        os.environ.get("CLAUDE_SMART_TEST_GIT_BASH") if os.name == "nt" else "/bin/bash"
+    )
+    if not node or not bash:
+        pytest.skip("requires Node and native Bash")
+    account = tmp_path.resolve() / "account"
+    caller = tmp_path.resolve() / "caller"
+    caller.mkdir()
+    state = account / ".claude-smart/guided-runtimes"
+    old = state / "runtime-Old001/plugin"
+    current = state / "runtime-New001/plugin"
+    launcher = f"{service}-service.sh"
+    for root in (old, current):
+        scripts = root / "scripts"
+        scripts.mkdir(parents=True)
+        for name in (
+            "_lib.sh",
+            "guided-command.sh",
+            "guided-service-state.sh",
+            "service-cutover-flock.py",
+            "service-cutover-lock.ps1",
+        ):
+            shutil.copyfile(REPO_ROOT / "plugin/scripts" / name, scripts / name)
+        (root / "guide-prepared-runtime").write_text(root.parent.name)
+        (root / "guide-service-cutover").write_text(root.parent.name)
+        (root / "guide-service-account-home").write_text(str(account))
+        if os.name != "nt":
+            python = root / ".venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
+    shutil.copyfile(REPO_ROOT / "plugin/scripts" / launcher, old / "scripts" / launcher)
+    (current / "scripts" / launcher).write_bytes(
+        b'root="$(cd "$(dirname "$0")/.." && pwd -P)"\n'
+        b'. "$root/scripts/_lib.sh"\n'
+        b'if claude_smart_admit_guided_service_start "$root"; then\n'
+        b'    basename "$(dirname "$root")" > "$HOME/service-generation"\n'
+        b"fi\n"
+        b"printf '{\"continue\":true}\\n'\n"
+    )
+    (state / "selected").write_text(current.parent.name)
+    env = {
+        **os.environ,
+        "HOME": str(caller),
+        "USERPROFILE": str(account),
+        "BASH": bash,
+        "REFLEXIO_URL": "https://unused.invalid/",
+    }
+    hook = [bash, (old / "scripts" / launcher).as_posix(), "start"]
+    guide = [
+        node,
+        "-e",
+        INSTALLER,
+        str(REPO_ROOT / "bin/claude-smart.js"),
+        str(current),
+    ]
+    with running(guide, {**env, "HOME": str(account)}) as (controller, messages):
+        assert messages.get(timeout=20) == "prepared"
+        send(controller, "hold")
+        assert messages.get(timeout=20) == "held"
+        assert subprocess.check_output(hook, env=env, timeout=20).splitlines() == [
+            b'{"continue":true}'
+        ]
+        assert not (account / "service-generation").exists()
+        send(controller, "release")
+        assert messages.get(timeout=20) == "released"
+        assert subprocess.check_output(hook, env=env, timeout=20).splitlines() == [
+            b'{"continue":true}'
+        ]
+    assert (account / "service-generation").read_text().strip() == current.parent.name
+    assert not (caller / "service-generation").exists()

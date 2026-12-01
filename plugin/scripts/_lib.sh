@@ -799,17 +799,46 @@ print(int(os.path.getmtime(sys.argv[1])))
 PY
 }
 
+# Authenticated by the physical prepared root, independent of whichever
+# host starts it. Keep session attribution in the host's registered package.
+claude_smart_route_guided_service() {
+  local root="$1" script="$2" action="$3" account id state physical expected selected
+  local capability="$root/guide-service-cutover" receipt="$root/guide-service-account-home"
+  [[ -e "$capability" || -L "$capability" ]] || return 0
+  [[ -f "$capability" && ! -L "$capability" && -f "$receipt" && ! -L "$receipt" ]] || return 1
+  id="$(<"$capability")"
+  [[ "$id" =~ ^runtime-[A-Za-z0-9]{6}$ ]] || return 1
+  account="$(<"$receipt")"
+  if claude_smart_is_windows; then
+    account="$(cygpath -u -- "$account")" || return 1
+  fi
+  [[ "$account" == /* ]] || return 1
+  state="$account/.claude-smart/guided-runtimes"
+  physical="$(cd "$root" && pwd -P)" || return 1
+  expected="$(cd "$state" && pwd -P)/$id/plugin" || return 1
+  [ "$physical" = "$expected" ] || return 1
+  export HOME="$account"
+
+  [[ "$action" == start ]] || return 0
+  [[ -f "$state/selected" && ! -L "$state/selected" ]] || return 1
+  selected="$(<"$state/selected")"
+  if [[ "$selected" != "$id" ]]; then
+    exec bash "$root/scripts/guided-command.sh" "$script" start
+  fi
+}
+
 # Only a prepared generation under this account's guided runtime directory
 # participates. Standalone and historical package copies keep their protocol.
 claude_smart_admit_guided_service_start() {
   local root="$1" state generation runtime_path account_path lease id helper windows_pid status python
   state="$HOME/.claude-smart/guided-runtimes"
-  [ -f "$root/guide-prepared-runtime" ] && [ -d "$state" ] || return 0
+  [[ -e "$root/guide-service-cutover" || -L "$root/guide-service-cutover" ]] || return 0
+  [ -f "$root/guide-prepared-runtime" ] && [ -d "$state" ] || return 1
   account_path="$(cd "$state" && pwd -P)" || return 1
   runtime_path="$(cd "$root" && pwd -P)" || return 1
   generation="${runtime_path%/plugin}"
   id="${generation##*/}"
-  [[ "$generation" == "$account_path/$id" && "$id" =~ ^runtime-[A-Za-z0-9]{6}$ ]] || return 0
+  [[ "$generation" == "$account_path/$id" && "$id" =~ ^runtime-[A-Za-z0-9]{6}$ ]] || return 1
   [ "$(<"$root/guide-prepared-runtime")" = "$id" ] || return 1
   lease="$account_path/service-cutover.lease"
   [ ! -L "$lease" ] || return 1

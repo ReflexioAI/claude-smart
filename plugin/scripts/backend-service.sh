@@ -27,6 +27,14 @@ if [ "$CMD" = "session-end" ]; then
   claude_smart_emit_continue
   exit 0
 fi
+PLUGIN_ROOT="$(cd "$HERE/.." && pwd)"
+if ! claude_smart_route_guided_service "$PLUGIN_ROOT" "backend-service.sh" "$CMD"; then
+  if [ "$CMD" = "start" ]; then
+    claude_smart_emit_continue
+    exit 0
+  fi
+  exit 1
+fi
 claude_smart_prepend_astral_bins
 claude_smart_source_reflexio_env
 
@@ -53,7 +61,6 @@ export EMBEDDING_PORT
 # the source path in _lib.sh (claude_smart_source_reflexio_env).
 export REFLEXIO_ENV_FILE="$HOME/.claude-smart/.env"
 
-PLUGIN_ROOT="$(cd "$HERE/.." && pwd)"
 claude_smart_reexec_stable_plugin_root_if_needed "$PLUGIN_ROOT" "backend-service.sh" "$@"
 claude_smart_append_service_paths "$PLUGIN_ROOT"
 PLUGIN_ROOT_CANONICAL="$(cd "$PLUGIN_ROOT" 2>/dev/null && pwd -P || printf '%s\n' "$PLUGIN_ROOT")"

@@ -3369,6 +3369,7 @@ async function prepareGuidedRuntime(config, options, settings, baseline, service
     // Only the guide may replace the dependencies of a prepared generation.
     writeFileSync(join(pluginRoot, "guide-prepared-runtime"), id, { flag: "wx", mode: 0o600 });
     writeFileSync(join(pluginRoot, "guide-service-cutover"), id, { flag: "wx", mode: 0o600 });
+    writeFileSync(join(pluginRoot, "guide-service-account-home"), homedir(), { flag: "wx", mode: 0o600 });
     const readOnly = settings.request.updates[CLAUDE_SMART_READ_ONLY_ENV] === "1";
     if (config.hosts.includes(HOST_CLAUDE_CODE)) {
       const hooks = renderSharedClaudeHooks(join(pluginRoot, "hooks", "hooks.json"), pluginRoot, readOnly);
