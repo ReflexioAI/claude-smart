@@ -114,9 +114,11 @@ jobs:
       - name: Probe Windows startup lease ownership
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          PYTHONPATH: plugin/src
         run: |
           export CS_LEASE_TEST_BASH="$(cygpath -aw "$BASH")"
-          uv run --no-project --with pytest python -m pytest tests/test_windows_startup_lease.py -q -o addopts=
+          uv run --no-project --with pytest --with 'filelock>=4.2.10' python -m pytest tests/test_windows_startup_lease.py -q -o addopts=
 
       - name: Check native dotenv transactions at minimum and locked filelock
         shell: bash
