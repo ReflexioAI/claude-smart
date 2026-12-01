@@ -676,14 +676,16 @@ claude_smart_append_capped_log() {
 # inherits the fd keeps that lock after the installer exits, so every later
 # install waits on it forever. (Windows has no flock; the pid-file lock there
 # opens no fd.)
-_claude_smart_spawn_posix() {
+_claude_smart_exec_detached_posix() {
+  # Permanently close inside the child. A temporary function redirection can
+  # leave a saved copy open across exec in Bash 3.2.
+  exec 9>&-
   if command -v setsid >/dev/null 2>&1; then
-    setsid nohup "$@" < /dev/null &
+    exec setsid nohup "$@"
   elif _CS_PY=$(claude_smart_resolve_python) && [ -n "$_CS_PY" ]; then
-    "$_CS_PY" -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
-      "$@" < /dev/null &
+    exec "$_CS_PY" -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
   else
-    nohup "$@" < /dev/null &
+    exec nohup "$@"
   fi
 }
 
@@ -699,9 +701,9 @@ claude_smart_spawn_detached() {
   # `$!` is a shell-global "most recent background pid", so it survives the
   # extra function layer and callers can still read it after this returns.
   if [ "${CLAUDE_SMART_SPAWN_KEEP_OUTPUT:-}" = "1" ]; then
-    _claude_smart_spawn_posix "$@" 9>&-
+    (_claude_smart_exec_detached_posix "$@") < /dev/null &
   else
-    _claude_smart_spawn_posix "$@" > /dev/null 2>&1 9>&-
+    (_claude_smart_exec_detached_posix "$@") < /dev/null > /dev/null 2>&1 &
   fi
 }
 
