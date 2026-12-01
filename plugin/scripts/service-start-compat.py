@@ -13,8 +13,28 @@ from tempfile import TemporaryDirectory
 CONTENDED = 75
 
 
-def other_starter(role: str, owner: int) -> bool:
+def other_starter(role: str, owner: int, windows_bash: str | None = None) -> bool:
     """Observe older launcher processes with no dependency on cache paths."""
+    if windows_bash is not None:
+        powershell = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(Path(__file__).with_name("service-start-observe.ps1")),
+                "-Role",
+                role,
+                "-OwnerPid",
+                str(owner),
+            ],
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+        return powershell.returncode != 0 or bool(powershell.stderr)
     result = subprocess.run(
         [
             "/bin/ps",
@@ -58,8 +78,11 @@ def record(path: Path) -> tuple[int, int, int | None] | None:
         return directory.st_dev, directory.st_ino, None
     if entries != ["pid"]:
         raise ValueError("unrecognized service PID record")
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(path / "pid", flags), "rb") as stream:
+    entry = path / "pid"
+    if not stat.S_ISREG(entry.lstat().st_mode):
+        raise ValueError("service PID record is not a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(entry, flags), "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError("service PID record is not a regular file")
         raw = stream.read(40).strip()
@@ -68,7 +91,26 @@ def record(path: Path) -> tuple[int, int, int | None] | None:
     return directory.st_dev, directory.st_ino, int(raw)
 
 
-def process_exists(pid: int) -> bool:
+def process_exists(pid: int, windows_bash: str | None) -> bool:
+    if windows_bash is not None:
+        # The legacy PID is in Bash's namespace, never a native Windows PID.
+        status = subprocess.run(
+            [
+                windows_bash,
+                "--noprofile",
+                "--norc",
+                "-c",
+                'kill -0 "$1" 2>/dev/null',
+                "check-pid",
+                str(pid),
+            ],
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+        if status.returncode not in {0, 1} or status.stderr:
+            raise ValueError("could not check the earlier Bash PID")
+        return status.returncode == 0
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -76,12 +118,24 @@ def process_exists(pid: int) -> bool:
     return True
 
 
-def publish(path: Path, role: str, owner: int) -> bool:
+def publish(
+    path: Path,
+    role: str,
+    owner: int,
+    *,
+    windows_bash: str | None = None,
+    native_pid: int | None = None,
+) -> bool:
     """Return success after the prepared PID survives concurrent admission."""
-    if other_starter(role, owner):
+    process_id = native_pid if native_pid is not None else owner
+    if other_starter(role, process_id, windows_bash):
         return False
     previous = record(path)
-    if previous and previous[2] is not None and process_exists(previous[2]):
+    if (
+        previous
+        and previous[2] is not None
+        and process_exists(previous[2], windows_bash)
+    ):
         return False
     with TemporaryDirectory(prefix=f".{role}-start-", dir=path.parent) as temporary:
         staging = Path(temporary) / "owner"
@@ -101,16 +155,24 @@ def publish(path: Path, role: str, owner: int) -> bool:
         staging.rename(path)
         # A Bash that read the former directory could still overwrite its
         # PID or move it. Verify process and file identity before starting.
-        return not other_starter(role, owner) and record(path) == published
+        return (
+            not other_starter(role, process_id, windows_bash)
+            and record(path) == published
+        )
 
 
 def main() -> int:
-    state, role, pid = sys.argv[1:]
+    state, role, pid, *windows = sys.argv[1:]
     if role not in {"backend", "dashboard"}:
         return 1
     try:
         path = Path(state) / f"{role}.start.lock"
-        return 0 if publish(path, role, int(pid)) else CONTENDED
+        settings = (
+            {"windows_bash": windows[0], "native_pid": int(windows[1])}
+            if windows
+            else {}
+        )
+        return 0 if publish(path, role, int(pid), **settings) else CONTENDED
     except (OSError, ValueError, subprocess.SubprocessError):
         return CONTENDED
 

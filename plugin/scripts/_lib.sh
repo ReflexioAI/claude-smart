@@ -763,42 +763,6 @@ claude_smart_kill_tree() {
   kill -KILL -- "-$pid" 2>/dev/null || true
 }
 
-claude_smart_now_epoch() {
-  date +%s 2>/dev/null || {
-    _CS_PY=$(claude_smart_resolve_python 2>/dev/null || true)
-    [ -n "$_CS_PY" ] || return 1
-    "$_CS_PY" - <<'PY'
-import time
-
-print(int(time.time()))
-PY
-  }
-}
-
-claude_smart_path_mtime_epoch() {
-  path="$1"
-  mtime=""
-  [ -e "$path" ] || return 1
-  mtime="$(stat -f %m "$path" 2>/dev/null || true)"
-  case "$mtime" in
-    ''|*[!0-9]*) ;;
-    *) printf '%s\n' "$mtime"; return 0 ;;
-  esac
-  mtime="$(stat -c %Y "$path" 2>/dev/null || true)"
-  case "$mtime" in
-    ''|*[!0-9]*) ;;
-    *) printf '%s\n' "$mtime"; return 0 ;;
-  esac
-  _CS_PY=$(claude_smart_resolve_python 2>/dev/null || true)
-  [ -n "$_CS_PY" ] || return 1
-  "$_CS_PY" - "$path" <<'PY'
-import os
-import sys
-
-print(int(os.path.getmtime(sys.argv[1])))
-PY
-}
-
 # Authenticated by the physical prepared root, independent of whichever
 # host starts it. Keep session attribution in the host's registered package.
 claude_smart_route_guided_service() {
@@ -895,55 +859,24 @@ claude_smart_admit_service_start() {
   claude_smart_guided_predecessor_drained "$state" "$id"
 }
 
-claude_smart_service_lock_stale_seconds() {
-  value="${CLAUDE_SMART_SERVICE_LOCK_STALE_SECONDS:-60}"
-  case "$value" in
-    ''|*[!0-9]*) printf '%s\n' "60" ;;
-    *) printf '%s\n' "$value" ;;
-  esac
-}
-
 claude_smart_service_lock() {
-  local name="$1" root="${2:-}" python
-  if ! claude_smart_is_windows; then
-    python="$(claude_smart_plugin_python "$root")"
-    if [ ! -x "$python" ]; then
-      python="$(claude_smart_resolve_python)" || return 1
-    fi
-    "$python" -I "$root/scripts/service-start-compat.py" "$HOME/.claude-smart" "$name" "$$"
-    return $?
+  local name="$1" root="$2" python helper state windows_bash windows_pid
+  python="$(claude_smart_plugin_python "$root")"
+  if [ ! -x "$python" ]; then
+    python="$(claude_smart_resolve_python)" || return 1
   fi
-  lock_dir="$HOME/.claude-smart/$name.start.lock"
-  pid_file="$lock_dir/pid"
-  mkdir -p "$HOME/.claude-smart"
-  for _ in 1 2 3; do
-    if mkdir "$lock_dir" 2>/dev/null; then
-      printf '%s\n' "$$" > "$pid_file"
-      return 0
-    fi
-
-    lock_pid="$(cat "$pid_file" 2>/dev/null || true)"
-    now="$(claude_smart_now_epoch 2>/dev/null || printf '%s\n' "0")"
-    mtime="$(claude_smart_path_mtime_epoch "$lock_dir" 2>/dev/null || printf '%s\n' "$now")"
-    age=$((now - mtime))
-    stale_after="$(claude_smart_service_lock_stale_seconds)"
-
-    if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
-      return 1
-    fi
-    if [ -z "$lock_pid" ] && [ "$age" -lt "$stale_after" ]; then
-      return 1
-    fi
-    if [ -n "$lock_pid" ] || [ "$age" -ge "$stale_after" ]; then
-      stale_dir="$lock_dir.stale.$$"
-      if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
-        rm -rf "$stale_dir"
-        continue
-      fi
-    fi
-    return 1
-  done
-  return 1
+  helper="$root/scripts/service-start-compat.py"
+  state="$HOME/.claude-smart"
+  if claude_smart_is_windows; then
+    helper="$(claude_smart_to_windows_path "$helper")" || return 1
+    state="$(claude_smart_to_windows_path "$state")" || return 1
+    windows_bash="$(claude_smart_to_windows_path "$BASH")" || return 1
+    windows_pid="$(ps -p "$$" | awk 'NR==2 {print $4}')"
+    [[ "$windows_pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    MSYS2_ARG_CONV_EXCL='*' "$python" -I "$helper" "$state" "$name" "$$" "$windows_bash" "$windows_pid"
+  else
+    "$python" -I "$helper" "$state" "$name" "$$"
+  fi
 }
 
 claude_smart_service_unlock() {

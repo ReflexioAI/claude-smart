@@ -5899,13 +5899,15 @@ def test_backend_respects_recorded_supervisor_lifetime(
             warming.wait(timeout=5)
 
 
-def test_service_lock_recovers_dead_stale_lock(tmp_path: Path) -> None:
+@pytest.mark.parametrize("previous_pid", [None, "999999"])
+def test_service_lock_recovers_abandoned_record_without_waiting(
+    tmp_path: Path, previous_pid: str | None
+) -> None:
     state_dir = tmp_path / ".claude-smart"
     lock_dir = state_dir / "backend.start.lock"
     lock_dir.mkdir(parents=True)
-    (lock_dir / "pid").write_text("999999\n")
-    old = time.time() - 120
-    os.utime(lock_dir, (old, old))
+    if previous_pid:
+        (lock_dir / "pid").write_text(previous_pid + "\n")
 
     env = _isolated_env(tmp_path)
     result = subprocess.run(
@@ -5915,20 +5917,24 @@ def test_service_lock_recovers_dead_stale_lock(tmp_path: Path) -> None:
             "--norc",
             "-c",
             (
-                f'. "{LIB}"; '
-                "CLAUDE_SMART_SERVICE_LOCK_STALE_SECONDS=60 "
-                'claude_smart_service_lock backend; cat "$HOME/.claude-smart/backend.start.lock/pid"'
+                '. "$1/scripts/_lib.sh"; '
+                'claude_smart_admit_service_start "$1" backend && '
+                'claude_smart_service_lock backend "$1" && '
+                'cat "$HOME/.claude-smart/backend.start.lock/pid"'
             ),
+            "service-lock",
+            str(LIB.parent.parent),
         ],
         env=env,
         text=True,
         capture_output=True,
         check=False,
-        timeout=10,
+        timeout=15,
     )
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, (result.stdout, result.stderr)
     assert result.stdout.strip().isdigit()
+    assert result.stdout.strip() != previous_pid
 
 
 def test_backend_service_does_not_kill_foreign_listener(tmp_path: Path) -> None:
