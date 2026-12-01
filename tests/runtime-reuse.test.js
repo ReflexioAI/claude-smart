@@ -390,6 +390,13 @@ test("settings failure detail keeps status and fixed messages, never stderr valu
     "exit 2",
   );
   assert.equal(settingsFailureDetail({ code: null, signal: "SIGKILL", stderr: "" }), "signal SIGKILL");
+  // A long traceback's tail may have lost the header.
+  assert.equal(
+    settingsFailureDetail({ code: 1, stderr: "  frame\nModuleNotFoundError: x", traceback: true }),
+    "exit 1, Python ModuleNotFoundError",
+  );
+  assert.equal(settingsFailureDetail({ code: 1, launchError: "ENOENT" }), "could not start (ENOENT)");
+  assert.equal(settingsFailureDetail({ code: 1, launchError: secret }), "could not start (launch error)");
   // The allowlist must name messages the settings owner actually prints.
   const owner = fs.readFileSync(path.join(__dirname, "../plugin/src/claude_smart/env_config.py"), "utf8");
   for (const message of SETTINGS_OWNER_MESSAGES) assert.ok(owner.includes(JSON.stringify(message)), message);
