@@ -1570,3 +1570,66 @@ def test_openclaw_preflight_uses_saved_instance_and_expanded_path(tmp_path: Path
         timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@requires_vendor
+@pytest.mark.parametrize(
+    ("setting", "exit_code", "diagnostic"),
+    [
+        ("REFLEXIO_LLM_PROVIDER_CAPACITY=16,zai=2", 0, ""),
+        (
+            "REFLEXIO_LLM_PROVIDER_CAPACITY=16,zai=0",
+            3,
+            "REFLEXIO_LLM_PROVIDER_CAPACITY",
+        ),
+        (
+            "REFLEXIO_LLM_PROVIDER_MAX_CONCURRENCY_OVERRIDES=zai=2",
+            3,
+            "REFLEXIO_LLM_PROVIDER_MAX_CONCURRENCY_OVERRIDES",
+        ),
+    ],
+)
+def test_embedded_preflight_validates_the_saved_provider_capacity(
+    tmp_path: Path, setting: str, exit_code: int, diagnostic: str
+) -> None:
+    if not (VENDOR / "reflexio/server/_provider_capacity.py").is_file():
+        pytest.skip("The historical SDK lacks combined capacity validation")
+    dotenv = tmp_path / "selected.env"
+    saved = setting + "\n"
+    dotenv.write_text(saved)
+    env = _env(tmp_path)
+    env.update(
+        PYTHONPATH=os.pathsep.join((str(REPO_ROOT / "plugin" / "src"), str(VENDOR))),
+        REFLEXIO_ENV_FILE=str(dotenv),
+        REFLEXIO_LOG_DIR=str(tmp_path),
+        REFLEXIO_NATIVE_CLI_MODEL="",
+        REFLEXIO_STORAGE="sqlite",
+        CLAUDE_SMART_BACKEND="1",
+    )
+    for key in (
+        "REFLEXIO_LLM_PROVIDER_CAPACITY",
+        "REFLEXIO_LLM_PROVIDER_MAX_CONCURRENCY",
+        "REFLEXIO_LLM_PROVIDER_MAX_CONCURRENCY_OVERRIDES",
+    ):
+        env.pop(key, None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            str(RUNNER),
+            "--check-learning-model",
+            "--embedded-backend",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    if diagnostic:
+        assert diagnostic in result.stdout
+        assert setting not in result.stdout
+    assert dotenv.read_text() == saved
+    assert not (tmp_path / "data").exists()
