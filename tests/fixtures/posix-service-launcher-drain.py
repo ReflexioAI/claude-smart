@@ -28,6 +28,31 @@ def owners(path):
     return set(map(int, result.stdout.split()))
 
 
+def bash_script_owners(identity):
+    """Find the open script by identity without relying on its current pathname."""
+    assert LSOF is not None
+    result = subprocess.run(
+        [LSOF, "-nP", "-a", "-u", str(os.getuid()), "-c", "bash", "-F0pfDit"],
+        capture_output=True,
+        timeout=10,
+    )
+    assert not result.stderr and result.returncode in {0, 1}, result.stderr
+    holders = set()
+    pid = None
+    for record in result.stdout.split(b"\0\n"):
+        fields = {field[:1]: field[1:] for field in record.split(b"\0") if field}
+        if b"p" in fields:
+            pid = int(fields[b"p"])
+        elif fields.get(b"t") == b"REG" and fields.get(b"f", b"").isdigit():
+            if (
+                int(fields.get(b"D", b"0"), 16) == identity.st_dev
+                and int(fields.get(b"i", b"0")) == identity.st_ino
+            ):
+                assert pid is not None
+                holders.add(pid)
+    return holders
+
+
 def check_launcher(service):
     with tempfile.TemporaryDirectory(prefix="cs-frozen-launcher-drain-") as directory:
         root = Path(directory).resolve()
@@ -69,9 +94,9 @@ def check_launcher(service):
             "PROBE_ENTERED": str(entered),
             "PROBE_RELEASE": str(release),
         }
-        command = ["/bin/bash", str(launcher), "start"]
+        command = ["/bin/bash", f"./scripts/{launcher.name}", "start"]
         with subprocess.Popen(
-            command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            command, cwd=plugin, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         ) as child:
             try:
                 deadline = time.monotonic() + 10
@@ -92,16 +117,23 @@ def check_launcher(service):
                 assert previous.stat().st_ino != launcher.stat().st_ino
                 assert child.pid in owners(previous)
                 assert (
-                    subprocess.check_output(command, env=env, timeout=5)
+                    subprocess.check_output(command, cwd=plugin, env=env, timeout=5)
                     == b"forwarded\n"
                 )
+                identity = previous.stat()
+                moved = plugin.with_name("archived plugin")
+                plugin.rename(moved)
+                assert not previous.exists()
+                assert child.pid in bash_script_owners(identity)
+                (moved / "scripts" / previous.name).unlink()
+                assert child.pid in bash_script_owners(identity)
                 release.touch()
                 stdout, stderr = child.communicate(timeout=12)
                 assert child.returncode == 0, (stdout, stderr)
-                assert not owners(previous)
+                assert child.pid not in bash_script_owners(identity)
                 assert (lock / "pid").read_text() == f"{os.getpid()}\n"
                 print(
-                    f"{service}: frozen launcher was found by original inode during lock decision and disappeared after it completed"
+                    f"{service}: found relative-path launcher by inode after rename and unlink, then observed its exit"
                 )
             finally:
                 release.touch()
