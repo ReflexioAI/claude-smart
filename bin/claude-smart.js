@@ -3382,21 +3382,26 @@ function runPluginService(pluginRoot, scriptName, subcommand) {
     return false;
   }
   const env = serviceRuntimeEnv(pluginRoot);
-  const homes = [env];
+  const calls = [{ args: [script, subcommand], env }];
   // An older Windows service can record its startup PID under the shell's
   // HOME without binding a port yet. Give its own stop command both state
   // locations so its existing PID ownership checks can still find it.
   if (subcommand === "stop" && isWindows() && process.env.HOME &&
       process.env.HOME !== env.HOME) {
-    homes.unshift({ ...env, HOME: process.env.HOME });
+    // Let Git Bash resolve its own path syntax. Skip the compatibility
+    // command if that home has no state for an earlier launcher.
+    calls.unshift({
+      args: ["-c", '[[ -d "$HOME/.claude-smart" ]] || exit 0; exec "$BASH" "$1" stop', "claude-smart-stop", script],
+      env: { ...env, HOME: process.env.HOME },
+    });
   }
   let stopped = true;
-  for (const serviceEnv of homes) {
-    const result = spawnSync(bash, [script, subcommand], {
+  for (const call of calls) {
+    const result = spawnSync(bash, call.args, {
       // Complete an in-flight shutdown before the parent handles Ctrl-C.
       detached: subcommand === "stop",
       cwd: pluginRoot,
-      env: serviceEnv,
+      env: call.env,
       stdio: "ignore",
       windowsHide: true,
       timeout: PLUGIN_SERVICE_TIMEOUT_MS,

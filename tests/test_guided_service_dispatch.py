@@ -150,11 +150,17 @@ def test_cached_guided_service_hook_dispatches_to_selected_runtime(
     os.name != "nt", reason="Windows distinguishes HOME and USERPROFILE"
 )
 @pytest.mark.parametrize(
-    ("guided", "action"),
-    [(True, "start"), (False, "start"), (True, "stop"), (False, "stop")],
+    ("guided", "action", "legacy_home_available"),
+    [
+        (True, "start", True),
+        (False, "start", True),
+        (True, "stop", True),
+        (True, "stop", False),
+        (False, "stop", True),
+    ],
 )
 def test_installer_service_home_matches_its_runtime(
-    tmp_path: Path, guided: bool, action: str
+    tmp_path: Path, guided: bool, action: str, legacy_home_available: bool
 ) -> None:
     node = shutil.which("node")
     git_bash = os.environ.get("CLAUDE_SMART_TEST_GIT_BASH")
@@ -162,7 +168,10 @@ def test_installer_service_home_matches_its_runtime(
         pytest.skip("requires native Node and Git Bash paths")
     account = tmp_path.resolve() / "account"
     caller = tmp_path.resolve() / "caller"
-    caller.mkdir()
+    if legacy_home_available:
+        caller.mkdir()
+    else:
+        caller.touch()
     if guided:
         root = account / ".claude-smart/guided-runtimes/runtime-Old001/plugin"
         python = root / ".venv/Scripts/python.exe"
@@ -175,7 +184,7 @@ def test_installer_service_home_matches_its_runtime(
     shutil.copy2(REPO_ROOT / "plugin/scripts/_lib.sh", launcher.parent / "_lib.sh")
     actual, other = (account, caller) if guided else (caller, account)
     seed_private_bin(actual)
-    if guided and action == "stop":
+    if guided and action == "stop" and legacy_home_available:
         seed_private_bin(caller)
     launcher.write_bytes(
         PRIVATE_PROBE + b'printf "%s\\n" "$1" > "$HOME/service-called"\n'
@@ -207,7 +216,7 @@ def test_installer_service_home_matches_its_runtime(
     )
     assert result.returncode == 0, result.stderr
     assert (actual / "service-called").read_text().strip() == action
-    if guided and action == "stop":
+    if guided and action == "stop" and legacy_home_available:
         assert (other / "service-called").read_text().strip() == action
     else:
         assert not (other / "service-called").exists()
