@@ -142,7 +142,7 @@ def test_windows_shell_owns_lease_after_acquisition_helper_exits(
                     pass
 
 
-def test_windows_cached_launcher_replacement_preserves_in_flight_code(
+def test_windows_cached_launcher_can_be_replaced_after_in_flight_code_exits(
     tmp_path: Path, git_bash: str
 ) -> None:
     launcher = tmp_path / "backend-service.sh"
@@ -157,15 +157,17 @@ def test_windows_cached_launcher_replacement_preserves_in_flight_code(
             assert frames.get(timeout=15) == "old-open"
             replacement = tmp_path / "candidate.sh"
             replacement.write_bytes(b"printf 'selected-code\n'\n")
-            os.replace(replacement, launcher)
-            assert subprocess.check_output(
-                cached, text=True, timeout=10
-            ).splitlines() == ["selected-code"]
+            with pytest.raises(PermissionError):
+                os.replace(replacement, launcher)
             assert in_flight.poll() is None
             in_flight.stdin.write("finish\n")
             in_flight.stdin.flush()
             assert frames.get(timeout=10) == "old-code"
             assert in_flight.wait(timeout=10) == 0
+            os.replace(replacement, launcher)
+            assert subprocess.check_output(
+                cached, text=True, timeout=10
+            ).splitlines() == ["selected-code"]
         finally:
             if in_flight.poll() is None:
                 in_flight.kill()
