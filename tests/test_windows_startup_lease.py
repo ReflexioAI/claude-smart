@@ -1,0 +1,132 @@
+"""Prove that a Git Bash process can own a Windows file-sharing lease."""
+
+import os
+from pathlib import Path
+from queue import Queue
+import signal
+import subprocess
+from threading import Thread
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    os.name != "nt", reason="Windows file-sharing semantics require a native host"
+)
+
+_PROBE = Path(__file__).resolve().parent / "fixtures" / "windows-startup-lease.ps1"
+_OWNER = r"""
+set -eu
+export MSYS2_ARG_CONV_EXCL='*'
+lease() {
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass         -File "$CS_LEASE_TEST_SCRIPT" "$@"
+}
+windows_pid() {
+    ps -p "$1" | awk 'NR==2 {print $4}'
+}
+owner="$(windows_pid "$$")"
+handle="$(lease -OwnerPid "$owner")"
+printf 'held %s\n' "$owner"
+if [ "$1" = crash ]; then
+    sleep 60 < /dev/null > /dev/null 2>&1 &
+    printf 'child %s\n' "$(windows_pid "$!")"
+fi
+read -r action
+if [ "$action" = release ]; then
+    lease -OwnerPid "$owner" -ReleaseHandle "$handle"
+    printf 'released\n'
+    read -r action
+fi
+"""
+
+
+@pytest.mark.parametrize("action", ("release", "crash"))
+def test_windows_shell_owns_lease_after_acquisition_helper_exits(
+    tmp_path: Path, action: str
+) -> None:
+    bash = os.environ.get("CS_LEASE_TEST_BASH")
+    if not bash:
+        pytest.skip("requires the native Git Bash path used by integration CI")
+    lock_path = tmp_path / "startup lease"
+    env = {
+        **os.environ,
+        "CS_LEASE_TEST_FILE": str(lock_path),
+        "CS_LEASE_TEST_SCRIPT": str(_PROBE),
+    }
+
+    def try_open() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "try { [IO.File]::Open($env:CS_LEASE_TEST_FILE, 'Open', "
+                "'ReadWrite', 'None').Dispose() } catch [IO.IOException] { exit 75 }",
+            ],
+            env=env,
+            check=False,
+            timeout=15,
+            capture_output=True,
+            text=True,
+        )
+
+    with subprocess.Popen(
+        [bash, "--noprofile", "--norc", "-c", _OWNER, "owner", action],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as owner:
+        stdout = owner.stdout
+        assert stdout is not None
+        assert owner.stdin is not None
+        output: Queue[str] = Queue()
+
+        def read_frames() -> None:
+            for line in stdout:
+                output.put(line.strip())
+            output.put("<eof>")
+
+        Thread(target=read_frames, daemon=True).start()
+        child = None
+        try:
+            assert output.get(timeout=25) == f"held {owner.pid}"
+            if action == "crash":
+                marker, raw_child = output.get(timeout=10).split()
+                assert marker == "child"
+                child = int(raw_child)
+            contention = try_open()
+            assert contention.returncode == 75, contention.stderr
+            if action == "release":
+                owner.stdin.write("release\n")
+                owner.stdin.flush()
+                assert output.get(timeout=20) == "released"
+                assert owner.poll() is None
+            else:
+                owner.kill()
+                owner.wait(timeout=10)
+                assert child is not None
+                # A detached descendant must still be alive when the lease is free.
+                alive = subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        f"Get-Process -Id {child} -ErrorAction Stop | Out-Null",
+                    ],
+                    check=False,
+                    timeout=15,
+                )
+                assert alive.returncode == 0
+            reacquired = try_open()
+            assert reacquired.returncode == 0, reacquired.stderr
+        finally:
+            if owner.poll() is None:
+                owner.kill()
+                owner.wait(timeout=10)
+            if child is not None:
+                try:
+                    os.kill(child, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
