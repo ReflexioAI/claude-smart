@@ -1,81 +1,137 @@
-"""Prove that Node's guide can share ownership with Bash without leaking to services."""
+"""Prove concurrent Bash starts and exclusive Node handoff share one POSIX lease."""
 
-import fcntl
 import os
 import shutil
 import signal
 import subprocess
 import tempfile
-import time
+from contextlib import contextmanager
 from pathlib import Path
+from select import select
 
 NODE = shutil.which("node")
 assert NODE is not None
-# The executable is given Bash's opened file description. Node then replaces
-# that same Bash process with exec so ownership does not depend on a supervisor.
-WRAPPER = """
-exec 8<>"$1"
+
+ACQUIRE = """
+mode="$1"
+fd="$2"
 if command -v flock >/dev/null 2>&1; then
-    flock -n 8 || exit 75
+    flock -n -E 75 "--$mode" "$fd"
 else
-    /usr/bin/perl -MFcntl=:flock -e 'open(my $lease, "<&=8") or die $!; exit(flock($lease, LOCK_EX | LOCK_NB) ? 0 : 75)' || exit 75
+    /usr/bin/perl -MFcntl=:flock -e '
+        open(my $lease, "<&=" . $ARGV[1]) or die $!;
+        my $mode = $ARGV[0] eq "shared" ? LOCK_SH : LOCK_EX;
+        exit(flock($lease, $mode | LOCK_NB) ? 0 : 75);
+    ' "$mode" "$fd"
 fi
-shift
-exec "$@"
+"""
+
+HOOK = """
+set -eu
+exec 9<>"$1"
+/bin/bash -c "$2" helper shared 9
+printf 'started\\n'
+read -r _
 """
 
 GUIDE = """
-const child = require("node:child_process").spawn("/bin/sleep", ["30"], {
-    detached: true, stdio: "ignore",
+const { openSync, closeSync } = require("node:fs");
+const { spawn, spawnSync } = require("node:child_process");
+const { createInterface } = require("node:readline");
+const [path, helper] = process.argv.slice(1);
+const lock = openSync(path, "a+", 0o600);
+const lines = createInterface({input: process.stdin});
+console.log("prepared");
+lines.on("line", (command) => {
+    if (command === "release") {
+        closeSync(lock);
+        console.log("released");
+        return;
+    }
+    const result = spawnSync("/bin/bash", ["-c", helper, "helper", "exclusive", "3"], {
+        stdio: ["ignore", "ignore", "inherit", lock],
+    });
+    if (result.status === 75) {
+        console.log("busy");
+        return;
+    }
+    if (result.status !== 0) throw Error("lease acquisition failed");
+    const child = spawn("/bin/sleep", ["60"], {detached: true, stdio: "ignore"});
+    child.unref();
+    child.once("spawn", () => console.log("acquired " + child.pid));
 });
-child.unref();
-require("node:fs").writeFileSync(process.argv[1], String(child.pid));
-setInterval(() => {}, 1000);
 """
 
 
-def wrap(command, lease):
-    return ["/bin/bash", "-c", WRAPPER, "probe", str(lease), *command]
-
-
-def check_lock(lease, locked):
-    with lease.open("r+") as descriptor:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            assert locked
-        else:
-            assert not locked
-            fcntl.flock(descriptor, fcntl.LOCK_UN)
-    contention = subprocess.run(wrap(["/usr/bin/true"], lease), timeout=5, check=False)
-    assert contention.returncode == (75 if locked else 0), contention
-
-
-with tempfile.TemporaryDirectory(prefix="cs-native-guide-lease-") as directory:
-    lease = Path(directory) / "service.lock"
-    child_pid = Path(directory) / "detached.pid"
-    owner = subprocess.Popen(wrap([NODE, "-e", GUIDE, str(child_pid)], lease))
-    service = None
+@contextmanager
+def running(command):
+    child = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
     try:
-        deadline = time.monotonic() + 5
-        while not (child_pid.exists() and child_pid.stat().st_size):
-            assert owner.poll() is None and time.monotonic() < deadline
-            time.sleep(0.02)
-        service = int(child_pid.read_text())
-        os.kill(service, 0)
-        check_lock(lease, locked=True)
-        old_inode = lease.stat().st_ino
-        owner.kill()
-        assert owner.wait(timeout=5) == -signal.SIGKILL
-        os.kill(service, 0)
-        check_lock(lease, locked=False)
-        assert old_inode == lease.stat().st_ino
+        yield child
     finally:
-        if owner.poll() is None:
-            owner.kill()
-            owner.wait(timeout=5)
-        if service:
-            os.kill(service, signal.SIGTERM)
-print(
-    "Node guide and Bash share the same native lease; a detached service does not keep it after Node is killed."
-)
+        if child.poll() is None:
+            child.kill()
+        child.communicate(timeout=8)
+
+
+def frame(process):
+    assert process.stdout is not None
+    assert select([process.stdout], [], [], 10)[0], "Timed out reading lease state"
+    return process.stdout.readline().strip()
+
+
+def send(process, command):
+    assert process.stdin is not None
+    process.stdin.write(command + "\n")
+    process.stdin.flush()
+
+
+def verify(final):
+    with tempfile.TemporaryDirectory(prefix="cs-guide-cutover-lease-") as directory:
+        lease = Path(directory) / "service.lock"
+        hook = ["/bin/bash", "-c", HOOK, "hook", str(lease), ACQUIRE]
+        with running([NODE, "-e", GUIDE, str(lease), ACQUIRE]) as owner:
+            assert frame(owner) == "prepared"
+            with running(hook) as backend, running(hook) as dashboard:
+                assert frame(backend) == frame(dashboard) == "started"
+                send(owner, "acquire")
+                assert frame(owner) == "busy"
+                send(backend, "finish")
+                assert backend.wait(timeout=8) == 0
+                send(owner, "acquire")
+                assert frame(owner) == "busy"
+                send(dashboard, "finish")
+                assert dashboard.wait(timeout=8) == 0
+
+            send(owner, "acquire")
+            status, pid = frame(owner).split()
+            assert status == "acquired"
+            service = int(pid)
+            try:
+                blocked = subprocess.run(
+                    hook,
+                    stdin=subprocess.DEVNULL,
+                    check=False,
+                    timeout=8,
+                    capture_output=True,
+                )
+                assert blocked.returncode == 75 and not blocked.stdout
+                if final == "crash":
+                    owner.kill()
+                    assert owner.wait(timeout=8) == -signal.SIGKILL
+                else:
+                    send(owner, "release")
+                    assert frame(owner) == "released" and owner.poll() is None
+                os.kill(service, 0)
+                with running(hook) as successor:
+                    assert frame(successor) == "started"
+            finally:
+                os.kill(service, signal.SIGTERM)
+    print(f"Parallel hooks and exclusive Node cutover verified with installer {final}.")
+
+
+if __name__ == "__main__":
+    for action in ("release", "crash"):
+        verify(action)

@@ -4,6 +4,7 @@ import os
 import shutil
 import signal
 import subprocess
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from queue import Queue
 from threading import Thread
@@ -25,7 +26,7 @@ windows_pid() {
     ps -p "$1" | awk 'NR==2 {print $4}'
 }
 owner="$(windows_pid "$$")"
-handle="$(lease -OwnerPid "$owner")"
+handle="$(lease -OwnerPid "$owner" -Mode "${2:-Exclusive}")"
 printf 'held %s\n' "$owner"
 if [ "$1" = crash ]; then
     sleep 60 < /dev/null > /dev/null 2>&1 &
@@ -177,8 +178,28 @@ def test_windows_cached_launcher_can_be_replaced_after_in_flight_code_exits(
                 in_flight.wait(timeout=10)
 
 
-def test_windows_guide_and_bash_share_a_native_lease(
-    tmp_path: Path, git_bash: str
+@contextmanager
+def _running(command, env):
+    with subprocess.Popen(
+        command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as process:
+        try:
+            yield process, _stdout_frames(process)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+
+
+def _send(process: subprocess.Popen[str], command: str) -> None:
+    assert process.stdin is not None
+    process.stdin.write(command + "\n")
+    process.stdin.flush()
+
+
+@pytest.mark.parametrize("action", ("release", "crash"))
+def test_windows_guide_excludes_parallel_bash_hooks(
+    tmp_path: Path, git_bash: str, action: str
 ) -> None:
     node = shutil.which("node")
     assert node is not None
@@ -189,27 +210,61 @@ def test_windows_guide_and_bash_share_a_native_lease(
     }
     guide = r"""
     const { spawn, spawnSync } = require("node:child_process");
-    const lease = spawnSync("powershell.exe", [
-        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-        "-File", process.env.CS_LEASE_TEST_SCRIPT, "-OwnerPid", String(process.pid),
-    ], { encoding: "utf8" });
-    if (lease.status !== 0) throw Error(lease.stderr || lease.error);
-    const service = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
-        detached: true, stdio: "ignore", windowsHide: true,
+    const lines = require("node:readline").createInterface({input: process.stdin});
+    function lease(args = []) {
+        return spawnSync("powershell.exe", [
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", process.env.CS_LEASE_TEST_SCRIPT, "-OwnerPid", String(process.pid),
+            ...args,
+        ], { encoding: "utf8" });
+    }
+    let handle;
+    console.log("prepared");
+    lines.on("line", (command) => {
+        if (command === "release") {
+            const result = lease(["-ReleaseHandle", handle]);
+            if (result.status !== 0) throw Error(result.stderr || result.error);
+            console.log("released");
+            return;
+        }
+        const result = lease();
+        if (result.status === 75) {
+            console.log("busy");
+            return;
+        }
+        if (result.status !== 0) throw Error(result.stderr || result.error);
+        handle = result.stdout.trim();
+        const service = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+            detached: true, stdio: "ignore", windowsHide: true,
+        });
+        service.once("spawn", () => console.log("acquired " + service.pid));
+        service.unref();
     });
-    service.once("spawn", () => process.stdout.write(String(service.pid) + "\n"));
-    service.unref();
-    setInterval(() => {}, 1000);
     """
 
-    with subprocess.Popen(
-        [node, "-e", guide], env=env, stdout=subprocess.PIPE, text=True
-    ) as owner:
-        frames = _stdout_frames(owner)
-        child = None
+    hook = [git_bash, "--noprofile", "--norc", "-c", _OWNER, "hook", "probe", "Shared"]
+    with _running([node, "-e", guide], env) as (owner, frames):
+        assert frames.get(timeout=25) == "prepared"
+        with (
+            _running(hook, env) as (backend, backend_frames),
+            _running(hook, env) as (dashboard, dashboard_frames),
+        ):
+            assert backend_frames.get(timeout=25) == f"held {backend.pid}"
+            assert dashboard_frames.get(timeout=25) == f"held {dashboard.pid}"
+            _send(owner, "acquire")
+            assert frames.get(timeout=25) == "busy"
+            _send(backend, "finish")
+            assert backend.wait(timeout=15) == 0
+            _send(owner, "acquire")
+            assert frames.get(timeout=25) == "busy"
+            _send(dashboard, "finish")
+            assert dashboard.wait(timeout=15) == 0
+
+        _send(owner, "acquire")
+        status, raw_pid = frames.get(timeout=25).split()
+        assert status == "acquired"
+        child = int(raw_pid)
         try:
-            child = int(frames.get(timeout=30))
-            hook = [git_bash, "--noprofile", "--norc", "-c", _OWNER, "owner", "probe"]
             blocked = subprocess.run(
                 hook,
                 env=env,
@@ -218,22 +273,13 @@ def test_windows_guide_and_bash_share_a_native_lease(
                 timeout=25,
                 check=False,
             )
-            assert blocked.returncode == 75, blocked.stderr
-
-            owner.kill()
-            owner.wait(timeout=10)
-            with subprocess.Popen(
-                hook, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-            ) as next_owner:
-                try:
-                    assert (
-                        _stdout_frames(next_owner).get(timeout=25)
-                        == f"held {next_owner.pid}"
-                    )
-                finally:
-                    if next_owner.poll() is None:
-                        next_owner.kill()
-                        next_owner.wait(timeout=10)
+            assert blocked.returncode == 75 and not blocked.stdout, blocked.stderr
+            if action == "crash":
+                owner.kill()
+                owner.wait(timeout=10)
+            else:
+                _send(owner, "release")
+                assert frames.get(timeout=25) == "released" and owner.poll() is None
 
             alive = subprocess.run(
                 [
@@ -247,12 +293,8 @@ def test_windows_guide_and_bash_share_a_native_lease(
                 timeout=15,
             )
             assert alive.returncode == 0
+            with _running(hook, env) as (successor, successor_frames):
+                assert successor_frames.get(timeout=25) == f"held {successor.pid}"
         finally:
-            if owner.poll() is None:
-                owner.kill()
-                owner.wait(timeout=10)
-            if child is not None:
-                try:
-                    os.kill(child, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
+            with suppress(ProcessLookupError):
+                os.kill(child, signal.SIGTERM)

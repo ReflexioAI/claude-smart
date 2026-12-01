@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][int]$OwnerPid,
-    [long]$ReleaseHandle = 0
+    [long]$ReleaseHandle = 0,
+    [ValidateSet("Shared", "Exclusive")][string]$Mode = "Exclusive"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,12 +56,16 @@ if ($ReleaseHandle -ne 0) {
     exit 0
 }
 
+$sharing = [IO.FileShare]::None
+if ($Mode -eq "Shared") {
+    $sharing = [IO.FileShare]::ReadWrite
+}
 try {
     $lease = [IO.File]::Open(
         $env:CS_LEASE_TEST_FILE,
         [IO.FileMode]::OpenOrCreate,
         [IO.FileAccess]::ReadWrite,
-        [IO.FileShare]::None
+        $sharing
     )
 } catch [IO.IOException] {
     $errorDetail = $_.Exception
