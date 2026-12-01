@@ -20,7 +20,7 @@ const lines = require("node:readline").createInterface({input: process.stdin});
 console.log("prepared");
 lines.on("line", async (command) => {
     if (command === "release") {
-        cutover.release();
+        await cutover.release();
         console.log("released");
     } else {
         await cutover.hold(root);
@@ -30,7 +30,7 @@ lines.on("line", async (command) => {
 """
 HOOK = """
 . "$1/scripts/_lib.sh"
-claude_smart_admit_guided_service_start "$1" || exit $?
+claude_smart_admit_service_start "$1" "$2" || exit $?
 printf 'admitted\\n'
 read -r _
 """
@@ -70,7 +70,8 @@ def send(process, command):
     process.stdin.flush()
 
 
-def test_installer_waits_for_both_service_starts(tmp_path: Path):
+@pytest.mark.parametrize("guided_hooks", (True, False))
+def test_installer_waits_for_both_service_starts(tmp_path: Path, guided_hooks: bool):
     home = tmp_path.resolve()
     node = shutil.which("node")
     if not node:
@@ -106,8 +107,9 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
         flock.chmod(0o755)
         env["PATH"] = str(tool_dir) + os.pathsep + env["PATH"]
     (root / "guide-prepared-runtime").write_text(root.parent.name)
-    (root / "guide-service-cutover").write_text(root.parent.name)
-    (state / "selected").write_text(root.parent.name)
+    if guided_hooks:
+        (root / "guide-service-cutover").write_text(root.parent.name)
+        (state / "selected").write_text(root.parent.name)
     guide = [
         node,
         "-e",
@@ -115,19 +117,29 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
         str(REPO_ROOT / "bin/claude-smart.js"),
         str(root.parent / "missing-python"),
     ]
-    hook = [bash, "-c", HOOK, "hook", root.as_posix()]
+    hook = [bash, "-c", HOOK, "hook", root.as_posix(), "backend"]
+    dashboard_hook = [*hook[:-1], "dashboard"]
 
     with running(guide, env) as (controller, guide_messages):
         assert guide_messages.get(timeout=20) == "prepared"
         with (
             running(hook, env) as (backend, backend_messages),
-            running(hook, env) as (dashboard, dashboard_messages),
+            running(dashboard_hook, env) as (dashboard, dashboard_messages),
         ):
             assert (
                 backend_messages.get(timeout=20)
                 == dashboard_messages.get(timeout=20)
                 == "admitted"
             )
+            duplicate = subprocess.run(
+                hook,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=False,
+                timeout=20,
+            )
+            assert duplicate.returncode == 75 and not duplicate.stdout
             send(controller, "hold")
             with pytest.raises(Empty):
                 guide_messages.get(timeout=0.25)
@@ -153,6 +165,16 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
         (state / "selected").write_text("runtime-Next01")
         send(controller, "release")
         assert guide_messages.get(timeout=20) == "released"
+        if not guided_hooks:
+            resumed = subprocess.run(
+                hook,
+                env=env,
+                input=b"finish\n",
+                capture_output=True,
+                timeout=20,
+            )
+            assert (resumed.returncode, resumed.stdout) == (0, b"admitted\n")
+            return
         stale = subprocess.run(
             hook,
             env=env,
@@ -284,6 +306,20 @@ def test_cutover_drains_cached_legacy_launcher(tmp_path: Path, service: str) -> 
                 b"legacy-open",
                 b"legacy-done",
             ]
+            # The previous bridge owns only the shared account gate. The
+            # new installer must keep honoring it even without a role lease.
+            (home / "finish-start").unlink()
+            with running(hook, env) as (previous, previous_messages):
+                assert previous_messages.get(timeout=20) == "legacy-open"
+                send(controller, "hold")
+                with pytest.raises(Empty):
+                    guide_messages.get(timeout=0.5)
+                (home / "finish-start").touch()
+                assert previous_messages.get(timeout=20) == "legacy-done"
+                assert previous.wait(timeout=10) == 0
+                assert guide_messages.get(timeout=20) == "held"
+                send(controller, "release")
+                assert guide_messages.get(timeout=20) == "released"
             # Updating the managed implementation leaves the cached entrypoint
             # and its original drain receipt intact.
             cached_entry = legacy.read_bytes()
@@ -340,7 +376,8 @@ def test_retained_guided_service_uses_account_and_selected_runtime(
     (current / "scripts" / launcher).write_bytes(
         b'root="$(cd "$(dirname "$0")/.." && pwd -P)"\n'
         b'. "$root/scripts/_lib.sh"\n'
-        b'if claude_smart_admit_guided_service_start "$root"; then\n'
+        b'service="${0##*/}"; service="${service%-service.sh}"\n'
+        b'if claude_smart_admit_service_start "$root" "$service"; then\n'
         b'    basename "$(dirname "$root")" > "$HOME/service-generation"\n'
         b'    node -p \'require("node:os").homedir()\' > "$HOME/service-native-home"\n'
         b"fi\n"
@@ -383,3 +420,89 @@ def test_retained_guided_service_uses_account_and_selected_runtime(
         Path((account / "service-native-home").read_text().strip()).resolve() == account
     )
     assert not (caller / "service-generation").exists()
+
+
+def test_cutover_waits_for_older_standalone_and_excludes_late_starts(tmp_path: Path):
+    bash = (
+        os.environ.get("CLAUDE_SMART_TEST_GIT_BASH") if os.name == "nt" else "/bin/bash"
+    )
+    node = shutil.which("node")
+    if not bash or not node:
+        pytest.skip("requires native Bash and Node")
+    home = tmp_path.resolve()
+    state = home / ".claude-smart"
+    (state / "guided-runtimes").mkdir(parents=True)
+    marketplace = home / "previous standalone with spaces"
+    marketplace.mkdir()
+    script = marketplace / "backend-service.sh"
+    script.write_text(
+        r"""
+set -eu
+lock="$HOME/.claude-smart/backend.start.lock"
+mkdir "$lock" 2>/dev/null || exit 75
+trap 'rm "$lock/pid"; rmdir "$lock"' EXIT
+printf '%s\n' "$$" > "$lock/pid"
+printf 'legacy-held\n'
+read -r _
+"""
+    )
+    legacy_home = home
+    if os.name == "nt":
+        legacy_home = home / "inherited Git Bash home"
+        (legacy_home / ".claude-smart").mkdir(parents=True)
+    legacy_state = legacy_home / ".claude-smart"
+    env = {
+        **os.environ,
+        "HOME": str(legacy_home),
+        "USERPROFILE": str(home),
+        "BASH": bash,
+    }
+    old = [bash, script.as_posix(), "start"]
+    guide = [
+        node,
+        "-e",
+        INSTALLER,
+        str(REPO_ROOT / "bin/claude-smart.js"),
+        str(marketplace),
+    ]
+    with running(guide, env) as (controller, guide_messages):
+        assert guide_messages.get(timeout=20) == "prepared"
+        with running(old, env) as (older, old_messages):
+            assert old_messages.get(timeout=20) == "legacy-held"
+            send(controller, "hold")
+            with pytest.raises(Empty):
+                guide_messages.get(timeout=0.5)
+            send(older, "finish")
+            assert older.wait(timeout=8) == 0
+        assert guide_messages.get(timeout=30) == "held"
+        for directory in {state, legacy_state}:
+            assert (directory / "backend.start.lock/pid").read_text().strip().isdigit()
+            assert (
+                (directory / "dashboard.start.lock/pid").read_text().strip().isdigit()
+            )
+        current = subprocess.run(
+            [
+                bash,
+                "-c",
+                '. "$1/scripts/_lib.sh"; claude_smart_admit_service_start "$1" backend',
+                "current",
+                (REPO_ROOT / "plugin").as_posix(),
+            ],
+            env=env,
+            capture_output=True,
+            timeout=15,
+        )
+        assert current.returncode == 75, current
+        late = subprocess.run(
+            old, env=env, input=b"finish\n", capture_output=True, timeout=10
+        )
+        assert late.returncode == 75 and not late.stdout
+        send(controller, "release")
+        assert guide_messages.get(timeout=15) == "released"
+        assert not (legacy_state / "backend.start.lock").exists()
+        resumed = subprocess.run(
+            old, env=env, input=b"finish\n", capture_output=True, timeout=10
+        )
+        assert resumed.returncode == 0 and resumed.stdout.splitlines() == [
+            b"legacy-held"
+        ]

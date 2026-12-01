@@ -679,7 +679,7 @@ claude_smart_append_capped_log() {
 _claude_smart_exec_detached_posix() {
   # Permanently close inside the child. A temporary function redirection can
   # leave a saved copy open across exec in Bash 3.2.
-  exec 9>&-
+  exec 8>&- 9>&-
   if command -v setsid >/dev/null 2>&1; then
     exec setsid nohup "$@"
   elif _CS_PY=$(claude_smart_resolve_python) && [ -n "$_CS_PY" ]; then
@@ -763,42 +763,6 @@ claude_smart_kill_tree() {
   kill -KILL -- "-$pid" 2>/dev/null || true
 }
 
-claude_smart_now_epoch() {
-  date +%s 2>/dev/null || {
-    _CS_PY=$(claude_smart_resolve_python 2>/dev/null || true)
-    [ -n "$_CS_PY" ] || return 1
-    "$_CS_PY" - <<'PY'
-import time
-
-print(int(time.time()))
-PY
-  }
-}
-
-claude_smart_path_mtime_epoch() {
-  path="$1"
-  mtime=""
-  [ -e "$path" ] || return 1
-  mtime="$(stat -f %m "$path" 2>/dev/null || true)"
-  case "$mtime" in
-    ''|*[!0-9]*) ;;
-    *) printf '%s\n' "$mtime"; return 0 ;;
-  esac
-  mtime="$(stat -c %Y "$path" 2>/dev/null || true)"
-  case "$mtime" in
-    ''|*[!0-9]*) ;;
-    *) printf '%s\n' "$mtime"; return 0 ;;
-  esac
-  _CS_PY=$(claude_smart_resolve_python 2>/dev/null || true)
-  [ -n "$_CS_PY" ] || return 1
-  "$_CS_PY" - "$path" <<'PY'
-import os
-import sys
-
-print(int(os.path.getmtime(sys.argv[1])))
-PY
-}
-
 # Authenticated by the physical prepared root, independent of whichever
 # host starts it. Keep session attribution in the host's registered package.
 claude_smart_route_guided_service() {
@@ -831,12 +795,69 @@ claude_smart_route_guided_service() {
   fi
 }
 
-# Only a prepared generation under this account's guided runtime directory
-# participates. Standalone and historical package copies keep their protocol.
-claude_smart_admit_guided_service_start() {
-  local root="$1" state generation runtime_path account_path lease id helper windows_pid status python
+# The parent Bash owns both descriptors. Close them before detaching.
+claude_smart_close_start_lease() {
+  if [ "$1" = 8 ]; then exec 8>&-; else exec 9>&-; fi
+}
+
+claude_smart_acquire_start_lease() {
+  local root="$1" lease="$2" mode="$3" descriptor="$4"
+  local helper windows_pid python status=1 flag=-x
+  [[ ! -L "$lease" && ( ! -e "$lease" || -f "$lease" ) ]] || return 1
+  if claude_smart_is_windows; then
+    windows_pid="$(ps -p "$$" | awk 'NR==2 {print $4}')"
+    [[ "$windows_pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    helper="$(claude_smart_to_windows_path "$root/scripts/service-cutover-lock.ps1")" || return 1
+    lease="$(claude_smart_to_windows_path "$lease")" || return 1
+    MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+      -File "$helper" -LeasePath "$lease" -OwnerPid "$windows_pid" -Mode "$mode" >/dev/null
+    return $?
+  fi
+  if [ "$descriptor" = 8 ]; then exec 8<>"$lease" || return 1; else exec 9<>"$lease" || return 1; fi
+  if [ "$mode" = Shared ]; then flag=-s; fi
+  if command -v flock >/dev/null 2>&1; then
+    flock -n "$flag" -E 75 "$descriptor" 2>/dev/null && return 0
+    status=$?
+    if [ "$status" = 75 ]; then
+      claude_smart_close_start_lease "$descriptor"
+      return 75
+    fi
+  fi
+  if command -v perl >/dev/null 2>&1; then
+    perl -MFcntl=:flock -e '
+      open(my $lease, "<&=$ARGV[0]") or die $!;
+      my $mode = $ARGV[1] eq "Shared" ? LOCK_SH : LOCK_EX;
+      exit(flock($lease, $mode | LOCK_NB) ? 0 : ($!{EWOULDBLOCK} ? 75 : 1));
+    ' "$descriptor" "$mode" && return 0
+    status=$?
+    if [ "$status" = 75 ]; then
+      claude_smart_close_start_lease "$descriptor"
+      return 75
+    fi
+  fi
+  if [ "$mode" = Shared ]; then mode=shared; else mode=exclusive; fi
+  for python in "$(claude_smart_plugin_python "$root")" "$(claude_smart_resolve_python || true)"; do
+    [ -x "$python" ] || continue
+    "$python" -I "$root/scripts/service-cutover-flock.py" "$mode" "$descriptor" && return 0
+    status=$?
+    [ "$status" != 75 ] || break
+  done
+  claude_smart_close_start_lease "$descriptor"
+  return "$status"
+}
+
+claude_smart_acquire_service_lease() {
+  claude_smart_acquire_start_lease "$1" "$HOME/.claude-smart/$2.start.lease" Exclusive 8
+}
+
+# Verify guided selection while holding the same native lease as standalone.
+claude_smart_admit_service_start() {
+  local root="$1" service="$2" state generation runtime_path account_path id
   state="$HOME/.claude-smart/guided-runtimes"
-  [[ -e "$root/guide-service-cutover" || -L "$root/guide-service-cutover" ]] || return 0
+  if [[ ! -e "$root/guide-service-cutover" && ! -L "$root/guide-service-cutover" ]]; then
+    claude_smart_acquire_service_lease "$root" "$service"
+    return $?
+  fi
   [ -f "$root/guide-prepared-runtime" ] && [ -d "$state" ] || return 1
   account_path="$(cd "$state" && pwd -P)" || return 1
   runtime_path="$(cd "$root" && pwd -P)" || return 1
@@ -844,77 +865,25 @@ claude_smart_admit_guided_service_start() {
   id="${generation##*/}"
   [[ "$generation" == "$account_path/$id" && "$id" =~ ^runtime-[A-Za-z0-9]{6}$ ]] || return 1
   [ "$(<"$root/guide-prepared-runtime")" = "$id" ] || return 1
-  lease="$account_path/service-cutover.lease"
-  [ ! -L "$lease" ] || return 1
-  if claude_smart_is_windows; then
-    windows_pid="$(ps -p "$$" | awk 'NR==2 {print $4}')"
-    [[ "$windows_pid" =~ ^[1-9][0-9]*$ ]] || return 1
-    helper="$(claude_smart_to_windows_path "$root/scripts/service-cutover-lock.ps1")" || return 1
-    lease="$(claude_smart_to_windows_path "$lease")" || return 1
-    MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-      -File "$helper" -LeasePath "$lease" -OwnerPid "$windows_pid" -Mode Shared >/dev/null || return $?
-  else
-    # The actual service script owns fd 9. Its detacher closes that fd
-    # permanently before starting a long-lived child.
-    exec 9<>"$lease" || return 1
-    python="$root/.venv/bin/python"
-    "$python" -I "$root/scripts/service-cutover-flock.py" shared 9 || {
-      status=$?
-      exec 9>&-
-      return "$status"
-    }
-  fi
+  claude_smart_acquire_start_lease "$root" "$account_path/service-cutover.lease" Shared 9 || return $?
+  claude_smart_acquire_service_lease "$root" "$service" || return $?
   [ -f "$state/selected" ] && [ ! -L "$state/selected" ] && [ "$(<"$state/selected")" = "$id" ] || return 1
   . "$root/scripts/guided-service-state.sh" || return 1
   claude_smart_guided_predecessor_drained "$state" "$id"
 }
 
-claude_smart_service_lock_stale_seconds() {
-  value="${CLAUDE_SMART_SERVICE_LOCK_STALE_SECONDS:-60}"
-  case "$value" in
-    ''|*[!0-9]*) printf '%s\n' "60" ;;
-    *) printf '%s\n' "$value" ;;
-  esac
-}
-
 claude_smart_service_lock() {
-  name="$1"
-  lock_dir="$HOME/.claude-smart/$name.start.lock"
-  pid_file="$lock_dir/pid"
-  mkdir -p "$HOME/.claude-smart"
-  for _ in 1 2 3; do
-    if mkdir "$lock_dir" 2>/dev/null; then
-      printf '%s\n' "$$" > "$pid_file"
-      return 0
-    fi
-
-    lock_pid="$(cat "$pid_file" 2>/dev/null || true)"
-    now="$(claude_smart_now_epoch 2>/dev/null || printf '%s\n' "0")"
-    mtime="$(claude_smart_path_mtime_epoch "$lock_dir" 2>/dev/null || printf '%s\n' "$now")"
-    age=$((now - mtime))
-    stale_after="$(claude_smart_service_lock_stale_seconds)"
-
-    if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
-      return 1
-    fi
-    if [ -z "$lock_pid" ] && [ "$age" -lt "$stale_after" ]; then
-      return 1
-    fi
-    if [ -n "$lock_pid" ] || [ "$age" -ge "$stale_after" ]; then
-      stale_dir="$lock_dir.stale.$$"
-      if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
-        rm -rf "$stale_dir"
-        continue
-      fi
-    fi
-    return 1
-  done
-  return 1
+  local name="$1" root="$2" state="${3:-$HOME/.claude-smart}" staging status=0
+  . "$root/scripts/service-start-compat.sh" || return 75
+  staging="$(mktemp -d "$state/.$name-start.XXXXXX")" || return 75
+  claude_smart_publish_start_record "$name" "$root" "$state/$name.start.lock" "$staging" || status=$?
+  rm -rf "$staging"
+  return "$status"
 }
 
 claude_smart_service_unlock() {
-  name="$1"
-  lock_dir="$HOME/.claude-smart/$name.start.lock"
+  local name="$1" state="${2:-$HOME/.claude-smart}" lock_dir pid_file lock_pid
+  lock_dir="$state/$name.start.lock"
   pid_file="$lock_dir/pid"
   [ -d "$lock_dir" ] || return 0
   lock_pid="$(cat "$pid_file" 2>/dev/null || true)"
