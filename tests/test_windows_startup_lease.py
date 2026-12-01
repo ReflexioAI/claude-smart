@@ -1,10 +1,11 @@
-"""Prove that a Git Bash process can own a Windows file-sharing lease."""
+"""Qualify Windows file-sharing lease ownership and launcher handoff."""
 
 import os
-from pathlib import Path
-from queue import Queue
+import shutil
 import signal
 import subprocess
+from pathlib import Path
+from queue import Queue
 from threading import Thread
 
 import pytest
@@ -79,8 +80,10 @@ def test_windows_shell_owns_lease_after_acquisition_helper_exits(
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "try { [IO.File]::Open($env:CS_LEASE_TEST_FILE, 'Open', "
-                "'ReadWrite', 'None').Dispose() } catch [IO.IOException] { exit 75 }",
+                (
+                    "try { [IO.File]::Open($env:CS_LEASE_TEST_FILE, 'Open', "
+                    "'ReadWrite', 'None').Dispose() } catch [IO.IOException] { exit 75 }"
+                ),
             ],
             env=env,
             check=False,
@@ -172,3 +175,84 @@ def test_windows_cached_launcher_can_be_replaced_after_in_flight_code_exits(
             if in_flight.poll() is None:
                 in_flight.kill()
                 in_flight.wait(timeout=10)
+
+
+def test_windows_guide_and_bash_share_a_native_lease(
+    tmp_path: Path, git_bash: str
+) -> None:
+    node = shutil.which("node")
+    assert node is not None
+    env = {
+        **os.environ,
+        "CS_LEASE_TEST_FILE": str(tmp_path / "startup lease"),
+        "CS_LEASE_TEST_SCRIPT": str(_PROBE),
+    }
+    guide = r"""
+    const { spawn, spawnSync } = require("node:child_process");
+    const lease = spawnSync("powershell.exe", [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", process.env.CS_LEASE_TEST_SCRIPT, "-OwnerPid", String(process.pid),
+    ], { encoding: "utf8" });
+    if (lease.status !== 0) throw Error(lease.stderr || lease.error);
+    const service = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+        detached: true, stdio: "ignore", windowsHide: true,
+    });
+    service.once("spawn", () => process.stdout.write(String(service.pid) + "\n"));
+    service.unref();
+    setInterval(() => {}, 1000);
+    """
+
+    with subprocess.Popen(
+        [node, "-e", guide], env=env, stdout=subprocess.PIPE, text=True
+    ) as owner:
+        frames = _stdout_frames(owner)
+        child = None
+        try:
+            child = int(frames.get(timeout=30))
+            hook = [git_bash, "--noprofile", "--norc", "-c", _OWNER, "owner", "probe"]
+            blocked = subprocess.run(
+                hook,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=25,
+                check=False,
+            )
+            assert blocked.returncode == 75, blocked.stderr
+
+            owner.kill()
+            owner.wait(timeout=10)
+            with subprocess.Popen(
+                hook, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+            ) as next_owner:
+                try:
+                    assert (
+                        _stdout_frames(next_owner).get(timeout=25)
+                        == f"held {next_owner.pid}"
+                    )
+                finally:
+                    if next_owner.poll() is None:
+                        next_owner.kill()
+                        next_owner.wait(timeout=10)
+
+            alive = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    f"Get-Process -Id {child} -ErrorAction Stop | Out-Null",
+                ],
+                check=False,
+                timeout=15,
+            )
+            assert alive.returncode == 0
+        finally:
+            if owner.poll() is None:
+                owner.kill()
+                owner.wait(timeout=10)
+            if child is not None:
+                try:
+                    os.kill(child, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass

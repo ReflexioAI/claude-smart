@@ -54,6 +54,9 @@ jobs:
       - name: Install Node test dependencies
         run: npm ci
 
+      - name: Probe Linux Node guide lease ownership
+        run: python tests/fixtures/posix-guide-native-lease.py
+
       - name: Install test dependencies
         run: uv sync --project plugin --group dev --python 3.12 --locked
 
@@ -117,6 +120,10 @@ jobs:
       - name: Probe macOS cached launcher drain
         if: runner.os == 'macOS'
         run: python tests/fixtures/posix-service-launcher-drain.py
+
+      - name: Probe macOS Node guide lease ownership
+        if: runner.os == 'macOS'
+        run: python tests/fixtures/posix-guide-native-lease.py
 
       - name: Probe Windows startup lease ownership
         if: runner.os == 'Windows'
