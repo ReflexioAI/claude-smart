@@ -27,6 +27,13 @@ if [ "$CMD" = "session-end" ]; then
   exit 0
 fi
 PLUGIN_ROOT="$(cd "$HERE/.." && pwd)"
+if ! claude_smart_route_guided_service "$PLUGIN_ROOT" "dashboard-service.sh" "$CMD"; then
+  if [ "$CMD" = "start" ]; then
+    claude_smart_emit_continue
+    exit 0
+  fi
+  exit 1
+fi
 claude_smart_reexec_stable_plugin_root_if_needed "$PLUGIN_ROOT" "dashboard-service.sh" "$@"
 claude_smart_append_service_paths "$PLUGIN_ROOT"
 prepared_node=""
@@ -207,6 +214,9 @@ case "$CMD" in
     fi
     if [ ! -d "$DASHBOARD_DIR" ]; then emit_ok; exit 0; fi
     if marker_responds; then claude_smart_clear_dashboard_unavailable; emit_ok; exit 0; fi
+    if ! claude_smart_admit_guided_service_start "$PLUGIN_ROOT"; then
+      emit_ok; exit 0
+    fi
     if ! claude_smart_service_lock "dashboard"; then
       for _ in 1 2 3 4 5; do
         if marker_responds; then

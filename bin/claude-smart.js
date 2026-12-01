@@ -37,6 +37,7 @@ const {
   accessSync,
   copyFileSync,
   lstatSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1098,6 +1099,9 @@ function forcePluginRoot(pluginRoot) {
 function recordGuidedSelection(pluginRoot) {
   if (isGuidedPluginRoot(pluginRoot)) {
     const launcher = readFileSync(join(pluginRoot, "scripts", "guided-command.sh"));
+    const stateHelper = join(pluginRoot, "scripts", "guided-service-state.sh");
+    if (existsSync(stateHelper))
+      writeGuidedRecord(join(GUIDED_RUNTIME_DIR, "guided-service-state.sh"), readFileSync(stateHelper));
     writeGuidedRecord(join(GUIDED_RUNTIME_DIR, "guided-command.sh"), launcher);
     writeGuidedRecord(GUIDED_SELECTED_RUNTIME, basename(dirname(pluginRoot)));
   } else {
@@ -1468,7 +1472,7 @@ function pluginServiceStatus(root, scriptName) {
   if (!existsSync(script) || !bash) return "";
   const result = spawnSync(bash, [script, "status"], {
     cwd: root,
-    env: runtimeEnv(),
+    env: serviceRuntimeEnv(root),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
     windowsHide: true,
@@ -1958,7 +1962,7 @@ function runSilentStatus(command, args, options = {}) {
 }
 
 // Use async children during service startup so elapsed progress remains visible.
-async function runServiceWithProgress(pluginRoot, scriptName, subcommand, envOverrides = {}) {
+async function runServiceWithProgress(pluginRoot, scriptName, subcommand) {
   const script = join(pluginRoot, "scripts", scriptName);
   const bash = resolveUsableBash();
   if (!bash || !existsSync(script)) return false;
@@ -1971,35 +1975,40 @@ async function runServiceWithProgress(pluginRoot, scriptName, subcommand, envOve
     5000,
   );
   try {
-    return await new Promise((resolve) => {
-      const child = spawn(bash, [script, subcommand], {
-        cwd: pluginRoot,
-        env: { ...runtimeEnv(), ...envOverrides },
-        stdio: "ignore",
-        windowsHide: true,
-        detached: !isWindows(),
-      });
-      trackChild(child, !isWindows());
-      const timeout = setTimeout(async () => {
-        process.stderr.write(
-          `warning: ${scriptName} ${subcommand} timed out; inspect ~/.claude-smart service logs.\n`,
-        );
-        await terminateChildren([[child, !isWindows()]]);
-      }, PLUGIN_SERVICE_TIMEOUT_MS);
-      child.once("error", () => {
-        clearTimeout(timeout);
-        resolve(false);
-      });
-      child.once("exit", (code) => {
-        clearTimeout(timeout);
-        if (code === 78 && scriptName === "backend-service.sh" && subcommand === "preflight") {
+    let succeeded = true;
+    for (const call of serviceCommands(pluginRoot, script, subcommand)) {
+      const success = await new Promise((resolve) => {
+        const child = spawn(bash, call.args, {
+          cwd: pluginRoot,
+          env: call.env,
+          stdio: "ignore",
+          windowsHide: true,
+          detached: !isWindows(),
+        });
+        trackChild(child, !isWindows());
+        const timeout = setTimeout(async () => {
           process.stderr.write(
-            "CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled backend, or select an existing standalone endpoint in Setup.\n",
+            `warning: ${scriptName} ${subcommand} timed out; inspect ~/.claude-smart service logs.\n`,
           );
-        }
-        if (!terminatingOnSignal) resolve(code === 0);
+          await terminateChildren([[child, !isWindows()]]);
+        }, PLUGIN_SERVICE_TIMEOUT_MS);
+        child.once("error", () => {
+          clearTimeout(timeout);
+          resolve(false);
+        });
+        child.once("exit", (code) => {
+          clearTimeout(timeout);
+          if (code === 78 && scriptName === "backend-service.sh" && subcommand === "preflight") {
+            process.stderr.write(
+              "CLAUDE_SMART_BACKEND_WORKERS has been retired. Remove it for the bundled backend, or select an existing standalone endpoint in Setup.\n",
+            );
+          }
+          if (!terminatingOnSignal) resolve(code === 0);
+        });
       });
-    });
+      if (!success) succeeded = false;
+    }
+    return succeeded;
   } finally {
     clearInterval(timer);
   }
@@ -2923,11 +2932,11 @@ function stageOpenCodeRegistration(loader, runtime) {
   writeGuidedRecord(`${binding}.pending`, JSON.stringify({ path: loader, id: runtime.id }));
 }
 
-function writeGuidedRecord(binding, contents) {
+function writeGuidedRecord(binding, contents, mode = 0o600) {
   mkdirSync(dirname(binding), { recursive: true, mode: 0o700 });
   const candidate = uniquePackagePath(binding, ".record");
   try {
-    writeFileSync(candidate, contents, { flag: "wx", mode: 0o600 });
+    writeFileSync(candidate, contents, { flag: "wx", mode });
     renameSync(candidate, binding);
   } finally {
     rmSync(candidate, { force: true });
@@ -3028,7 +3037,207 @@ function pendingStartupId() {
   }
 }
 
-async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = false } = {}) {
+function legacyGuidedLaunchers(state) {
+  const launches = [];
+  for (const entry of readdirSync(state, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^runtime-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
+    const root = join(state, entry.name, "plugin");
+    const prepared = join(root, "guide-prepared-runtime");
+    const capable = join(root, "guide-service-cutover");
+    if (!pathEntryExists(prepared) || !lstatSync(prepared).isFile() ||
+        realpathSync(root) !== root || readFileSync(prepared, "utf8") !== entry.name) continue;
+    if (pathEntryExists(capable) && lstatSync(capable).isFile() &&
+        readFileSync(capable, "utf8") === entry.name) continue;
+    const scripts = join(root, "scripts");
+    if (!pathEntryExists(scripts) || realpathSync(scripts) !== scripts) continue;
+    for (const name of ["backend-service.sh", "dashboard-service.sh"]) {
+      const live = join(scripts, name);
+      const backup = join(scripts, `.${name}.pre-cutover`);
+      if (pathEntryExists(live)) launches.push({ live, backup, receipt: `${backup}.drained` });
+    }
+  }
+  return launches;
+}
+
+function legacyLauncherIdentity(backup) {
+  const stat = lstatSync(backup, { bigint: true });
+  if (!stat.isFile()) throw new Error(`Invalid original guided service launcher: ${backup}`);
+  return `${stat.dev}:${stat.ino}`;
+}
+
+function legacyLauncherWasDrained({ live, backup, receipt }, wrapper) {
+  return pathEntryExists(receipt) && lstatSync(receipt).isFile() &&
+    pathEntryExists(backup) && lstatSync(live).isFile() && readFileSync(live).equals(wrapper) &&
+    readFileSync(receipt, "utf8") === legacyLauncherIdentity(backup);
+}
+
+function resolveLegacyDrainTool(pending) {
+  if (isWindows() || !pending.length) return null;
+  const lsof = resolveCommand(["lsof"]);
+  if (!lsof)
+    throw new Error("Install lsof before migrating older guided service launchers, then rerun setup.");
+  return lsof;
+}
+
+// POSIX allows replacement with open readers, so retain the original inode
+// and drain those readers. Git Bash on Windows denies replacing an open script.
+async function fenceLegacyGuidedStarts(deadline) {
+  const state = realpathSync(GUIDED_RUNTIME_DIR);
+  const bundled = join(PACKAGE_ROOT, "plugin", "scripts");
+  const launches = legacyGuidedLaunchers(state);
+  if (!launches.length) return;
+  const wrapper = readFileSync(join(bundled, "guided-legacy-service-entry.sh"));
+  const pending = launches.filter((entry) => !legacyLauncherWasDrained(entry, wrapper));
+  const lsof = resolveLegacyDrainTool(pending);
+
+  const bridge = join(state, "legacy-bridge");
+  mkdirSync(bridge, { recursive: true, mode: 0o700 });
+  if (realpathSync(bridge) !== bridge)
+    throw new Error("The cached guided service bridge must be inside the account runtime directory");
+  const publish = (file, contents) => {
+    const dest = join(bridge, file);
+    if (pathEntryExists(dest)) {
+      if (!lstatSync(dest).isFile()) throw new Error(`Invalid guided service bridge file: ${dest}`);
+      if (readFileSync(dest).equals(contents)) return;
+    }
+    writeGuidedRecord(dest, contents);
+  };
+  publish("home", Buffer.from(homedir()));
+  publish("launch.sh", readFileSync(join(bundled, "guided-legacy-service.sh")));
+  for (const file of ["service-cutover-lock.ps1", "service-cutover-flock.py", "guided-service-state.sh"]) {
+    publish(file, readFileSync(join(bundled, file)));
+  }
+
+  const wait = async () => {
+    if (Date.now() >= deadline)
+      throw new Error("An older guided service launcher is still running. Rerun setup after it finishes.");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  };
+
+  for (const { live, backup } of pending) {
+    for (;;) {
+      try {
+        const currentFile = lstatSync(live);
+        if (!currentFile.isFile())
+          throw new Error(`Cached service launcher is not a regular file: ${live}`);
+        const current = readFileSync(live);
+        if (pathEntryExists(backup)) {
+          if (!lstatSync(backup).isFile() ||
+              (!current.equals(wrapper) && !current.equals(readFileSync(backup)))) {
+            throw new Error(`Cached service launcher changed during migration: ${live}`);
+          }
+        } else {
+          if (current.equals(wrapper))
+            throw new Error(`Original cached service launcher is missing: ${live}`);
+          linkSync(live, backup);
+        }
+        if (!current.equals(wrapper)) writeGuidedRecord(live, wrapper, currentFile.mode & 0o777);
+        break;
+      } catch (error) {
+        if (!isWindows() || !["EBUSY", "EACCES", "EPERM"].includes(error?.code)) throw error;
+        await wait();
+      }
+    }
+  }
+  if (lsof) {
+    for (const { backup } of pending) {
+      for (;;) {
+        const result = spawnSync(lsof, ["-nP", "-t", backup], {
+          encoding: "utf8", timeout: PLUGIN_SERVICE_TIMEOUT_MS, env: runtimeEnv(),
+        });
+        const owners = result.stdout?.trim();
+        const finished = result.status === 1 && owners === "";
+        const running = result.status === 0 && /^[0-9]+(?:\r?\n[0-9]+)*$/.test(owners || "");
+        if (result.error || result.stderr?.trim() || (!finished && !running)) {
+          throw new Error(`Could not establish that cached service launcher has finished: ${backup}`, { cause: result.error });
+        }
+        if (finished) break;
+        await wait();
+      }
+    }
+  }
+  for (const { backup, receipt } of pending)
+    writeGuidedRecord(receipt, legacyLauncherIdentity(backup));
+}
+
+// Shared locks belong to service scripts; the guide holds an exclusive one
+// from its last predecessor observation through the durable shutdown receipt.
+function guidedServiceCutover() {
+  let release;
+
+  function tryAcquire(root) {
+    const path = join(realpathSync(GUIDED_RUNTIME_DIR), "service-cutover.lease");
+    if (pathEntryExists(path) && !lstatSync(path).isFile())
+      throw new Error("The guided service cutover lease is not a regular file");
+    const scripts = join(PACKAGE_ROOT, "plugin", "scripts");
+    const options = { env: runtimeEnv(), encoding: "utf8", windowsHide: true, timeout: PLUGIN_SERVICE_TIMEOUT_MS };
+    const resultError = (result) => result.error || new Error(
+      `Could not acquire the guided service cutover lease${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ""}`,
+    );
+    if (isWindows()) {
+      const invoke = (args) => spawnSync("powershell.exe", [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", join(scripts, "service-cutover-lock.ps1"),
+        "-LeasePath", path, "-OwnerPid", String(process.pid), ...args,
+      ], options);
+      const result = invoke([]);
+      if (!result.error && result.status === 75) return null;
+      const handle = result.stdout?.trim();
+      if (result.error || result.status !== 0 || !/^[1-9][0-9]*$/.test(handle || ""))
+        throw resultError(result);
+      return () => {
+        const closed = invoke(["-ReleaseHandle", handle]);
+        if (closed.error || closed.status !== 0)
+          throw closed.error || new Error("Could not release the guided service cutover lease");
+      };
+    }
+    const descriptor = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+    let acquired = false;
+    try {
+      if (!fstatSync(descriptor).isFile())
+        throw new Error("The guided service cutover lease is not a regular file");
+      const invoke = (command, args) =>
+        spawnSync(command, args, { ...options, stdio: ["ignore", "pipe", "pipe", descriptor] });
+      const flock = resolveCommand(["flock"]);
+      let result = flock && invoke(flock, ["-n", "-E", "75", "-x", "3"]);
+      // BusyBox flock lacks -E. Recovery can also run with a broken selected Python.
+      if (!result || result.error || (result.status !== 0 && result.status !== 75)) {
+        const perl = resolveCommand(["perl"]);
+        result = perl
+          ? invoke(perl, ["-MFcntl=:flock", "-e",
+              'open(my $lease, "<&=3") or die $!; exit(flock($lease, LOCK_EX | LOCK_NB) ? 0 : ($!{EWOULDBLOCK} ? 75 : 1));'])
+          : invoke(resolveCommand(["python3", "python"]) || pluginPythonPath(root),
+              ["-I", join(scripts, "service-cutover-flock.py"), "exclusive", "3"]);
+      }
+      if (!result.error && result.status === 75) return null;
+      if (result.error || result.status !== 0) throw resultError(result);
+      acquired = true;
+      return () => closeSync(descriptor);
+    } finally {
+      if (!acquired) closeSync(descriptor);
+    }
+  }
+
+  return {
+    async hold(root) {
+      if (release) return;
+      const deadline = Date.now() + PLUGIN_SERVICE_TIMEOUT_MS;
+      while (!(release = tryAcquire(root))) {
+        if (Date.now() >= deadline)
+          throw new Error("Guided services are still starting. Wait for those hooks to finish, then rerun setup.");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      await fenceLegacyGuidedStarts(deadline);
+    },
+    release() {
+      if (!release) return;
+      release();
+      release = undefined;
+    },
+  };
+}
+
+async function resumeGuidedShutdown(serviceCutover, { retainBaseline = true, replaceUnready = false } = {}) {
   const pending = readGuidedShutdown();
   const startup = pendingStartupId();
   if (!pending && !startup) return {};
@@ -3041,6 +3250,7 @@ async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = fa
       throw new Error("The pending shared service shutdown record is invalid");
     const target = join(realpathSync(GUIDED_RUNTIME_DIR), pending.id, "plugin");
     if (current === target) {
+      await serviceCutover.hold(target);
       if (!pathEntryExists(GUIDED_SELECTED_RUNTIME)) recordGuidedSelection(target);
       if (pending.root && startup !== pending.id && pending.predecessorStopped !== true) {
         if (!existsSync(join(pending.root, "scripts", "backend-service.sh")))
@@ -3052,6 +3262,7 @@ async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = fa
             // leaves the existing recovery record usable.
             forcePluginRoot(pending.root);
             rmSync(GUIDED_PENDING_SHUTDOWN);
+            serviceCutover.release();
             return retainBaseline ? { baseline: { root: pending.root, status: pending.status } } : {};
           }
           throw new Error(
@@ -3064,6 +3275,7 @@ async function resumeGuidedShutdown({ retainBaseline = true, replaceUnready = fa
       // Publish forward recovery before discarding the predecessor record.
       writeGuidedRecord(GUIDED_PENDING_STARTUP, pending.id);
       rmSync(GUIDED_PENDING_SHUTDOWN);
+      serviceCutover.release();
       return recoverSelectedStartup(target);
     }
     if (current !== pending.root) {
@@ -3106,13 +3318,19 @@ async function refreshSelectedServices(root, setup, { restart = true } = {}) {
   return startAndReportServices(root, setup, { summaryOnly: true, restart });
 }
 
-async function prepareGuidedRuntime(config, options, settings, baseline) {
+async function prepareGuidedRuntime(config, options, settings, baseline, serviceCutover) {
   verifySettingsOwnerBundle();
   assertSupportedRuntimePlatform();
   const openCodeArgs = options.global ? ["--global"] : [];
   if (config.hosts.includes(HOST_CODEX)) validateCodexPackage();
 
   mkdirSync(GUIDED_RUNTIME_DIR, { recursive: true, mode: 0o700 });
+  if (!isWindows() && !resolveCommand(["lsof"])) {
+    const wrapper = readFileSync(join(PACKAGE_ROOT, "plugin", "scripts", "guided-legacy-service-entry.sh"));
+    const pending = legacyGuidedLaunchers(realpathSync(GUIDED_RUNTIME_DIR))
+      .filter((entry) => !legacyLauncherWasDrained(entry, wrapper));
+    resolveLegacyDrainTool(pending);
+  }
   const directory = mkdtempSync(join(realpathSync(GUIDED_RUNTIME_DIR), "runtime-"));
   const pluginRoot = join(directory, "plugin");
   const id = basename(directory);
@@ -3155,6 +3373,8 @@ async function prepareGuidedRuntime(config, options, settings, baseline) {
     }
     // Only the guide may replace the dependencies of a prepared generation.
     writeFileSync(join(pluginRoot, "guide-prepared-runtime"), id, { flag: "wx", mode: 0o600 });
+    writeFileSync(join(pluginRoot, "guide-service-cutover"), id, { flag: "wx", mode: 0o600 });
+    writeFileSync(join(pluginRoot, "guide-service-account-home"), homedir(), { flag: "wx", mode: 0o600 });
     const readOnly = settings.request.updates[CLAUDE_SMART_READ_ONLY_ENV] === "1";
     if (config.hosts.includes(HOST_CLAUDE_CODE)) {
       const hooks = renderSharedClaudeHooks(join(pluginRoot, "hooks", "hooks.json"), pluginRoot, readOnly);
@@ -3182,6 +3402,7 @@ async function prepareGuidedRuntime(config, options, settings, baseline) {
       assertOpenCodeRuntimeEntry(pluginRoot);
       openCode = planScopedOpenCode(openCodeArgs, directory);
     }
+    await serviceCutover.hold(pluginRoot);
     const previous = baseline || observePreviousServices();
     recordGuidedShutdown({ id }, previous);
     await publishFromPreparedRuntime(pluginRoot, settings, openCode?.loader, { guideWorker: false });
@@ -3208,6 +3429,7 @@ async function runGuidedCommand(command, args) {
   );
   let deferredSettings;
   let preparedRuntime;
+  const serviceCutover = guidedServiceCutover();
   let codexPreflightFailure;
   // Use worker PATH for host discovery without affecting caller-first learning settings.
   const withWorkerPath = (inspect) => {
@@ -3243,12 +3465,12 @@ async function runGuidedCommand(command, args) {
           });
         }
         holdPackageInstallLock(GUIDE_INSTALL_LOCK, "installation guide");
-        const { baseline } = await resumeGuidedShutdown({ replaceUnready: true });
+        const { baseline } = await resumeGuidedShutdown(serviceCutover, { replaceUnready: true });
         const settings = planInstallSettings(config, captured, saved);
         // Recovery keeps the previous generation intact until registration is
         // complete, even when the user retries with just one host.
         if (config.backend === "local" || multipleHosts || baseline || pathEntryExists(GUIDED_SELECTED_RUNTIME)) {
-          preparedRuntime = await prepareGuidedRuntime(config, options, settings, baseline);
+          preparedRuntime = await prepareGuidedRuntime(config, options, settings, baseline, serviceCutover);
           return;
         }
         if (config.hosts.length === 1 && [HOST_CODEX, HOST_OPENCODE].includes(config.hosts[0])) {
@@ -3282,7 +3504,9 @@ async function runGuidedCommand(command, args) {
       runHost: async (action, host, options, label) => {
         if (action === "uninstall" && !heldPackageLocks.has(GUIDE_INSTALL_LOCK)) {
           holdPackageInstallLock(GUIDE_INSTALL_LOCK, "installation guide");
-          await resumeGuidedShutdown({ retainBaseline: false, replaceUnready: true });
+          await resumeGuidedShutdown(serviceCutover, { retainBaseline: false, replaceUnready: true });
+          const root = activePluginRoot();
+          if (root && isGuidedPluginRoot(root)) await serviceCutover.hold(root);
         }
         if (host === HOST_CODEX && codexPreflightFailure)
           return { code: 1, reason: codexPreflightFailure };
@@ -3308,6 +3532,7 @@ async function runGuidedCommand(command, args) {
           if (isGuidedPluginRoot(root)) {
             const survivors = installedPluginRoots(codexSurvivors, claudePlugins);
             if (!survivors.includes(root)) {
+              await serviceCutover.hold(root);
               const { status } = observePreviousServices();
               await stopServicesForInstall(root, status);
               root = survivors[0];
@@ -3329,6 +3554,7 @@ async function runGuidedCommand(command, args) {
               "Shared services stopped; no integrations remain in this project/account or global OpenCode config.",
             ];
           }
+          serviceCutover.release();
           // Removal stops only owned services. Repointing lets remaining integrations
           // serve their hooks again without selecting a different learning provider.
           process.stdout.write(
@@ -3347,7 +3573,7 @@ async function runGuidedCommand(command, args) {
             throw new Error(`Account settings and registrations were saved, but runtime selection failed: ${error.message}`, { cause: error });
           }
           commitInstallState();
-          const cutover = await resumeGuidedShutdown();
+          const cutover = await resumeGuidedShutdown(serviceCutover);
           if (cutover.completed) return cutover.summary;
         }
         let setup;
@@ -3363,14 +3589,18 @@ async function runGuidedCommand(command, args) {
       },
     })
     .finally(() => {
-      releasePackageInstallLock(GUIDE_INSTALL_LOCK);
+      try {
+        serviceCutover.release();
+      } finally {
+        releasePackageInstallLock(GUIDE_INSTALL_LOCK);
+      }
       // Keypress listeners can keep the TTY alive after the last prompt. Release
       // it only when the whole guide finishes; later prompts still need stdin.
       if (process.stdin.isTTY) process.stdin.destroy();
     });
 }
 
-function runPluginService(pluginRoot, scriptName, subcommand, envOverrides = {}) {
+function runPluginService(pluginRoot, scriptName, subcommand) {
   const script = join(pluginRoot, "scripts", scriptName);
   if (!existsSync(script)) return false;
   const bash = resolveUsableBash();
@@ -3381,27 +3611,32 @@ function runPluginService(pluginRoot, scriptName, subcommand, envOverrides = {})
     process.stderr.write(`warning: ${scriptName} ${subcommand} ${reason}; continuing.\n`);
     return false;
   }
-  const result = spawnSync(bash, [script, subcommand], {
-    // Complete an in-flight shutdown before the parent handles Ctrl-C.
-    detached: subcommand === "stop",
-    cwd: pluginRoot,
-    env: { ...runtimeEnv(), ...envOverrides },
-    stdio: "ignore",
-    windowsHide: true,
-    timeout: PLUGIN_SERVICE_TIMEOUT_MS,
-    killSignal: "SIGTERM",
-  });
-  if (result.error || result.signal) {
-    const reason =
-      result.error && result.error.code === "ETIMEDOUT"
-        ? `timed out after ${PLUGIN_SERVICE_TIMEOUT_MS / 1000}s`
-        : result.error
-          ? result.error.message
-          : `terminated by ${result.signal}`;
-    process.stderr.write(`warning: ${scriptName} ${subcommand} ${reason}; continuing.\n`);
-    return false;
+  let stopped = true;
+  for (const call of serviceCommands(pluginRoot, script, subcommand)) {
+    const result = spawnSync(bash, call.args, {
+      // Complete an in-flight shutdown before the parent handles Ctrl-C.
+      detached: subcommand === "stop",
+      cwd: pluginRoot,
+      env: call.env,
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: PLUGIN_SERVICE_TIMEOUT_MS,
+      killSignal: "SIGTERM",
+    });
+    if (result.error || result.signal) {
+      const reason =
+        result.error && result.error.code === "ETIMEDOUT"
+          ? `timed out after ${PLUGIN_SERVICE_TIMEOUT_MS / 1000}s`
+          : result.error
+            ? result.error.message
+            : `terminated by ${result.signal}`;
+      process.stderr.write(`warning: ${scriptName} ${subcommand} ${reason}; continuing.\n`);
+      stopped = false;
+      continue;
+    }
+    if (result.status !== 0) stopped = false;
   }
-  return result.status === 0;
+  return stopped;
 }
 
 function httpProbe(url, timeoutMs = 1000) {
@@ -3440,7 +3675,7 @@ function backendServiceStatus(pluginRoot) {
   if (!existsSync(script) || !bash) return "";
   const result = spawnSync(bash, [script, "status"], {
     cwd: pluginRoot,
-    env: runtimeEnv(),
+    env: serviceRuntimeEnv(pluginRoot),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
     windowsHide: true,
@@ -3810,6 +4045,38 @@ function runtimeEnv(extraDirs = []) {
     ...process.env,
     PATH: `${dirs.join(delimiter)}${delimiter}${process.env.PATH || ""}`,
   };
+}
+
+function serviceRuntimeEnv(pluginRoot) {
+  const env = runtimeEnv();
+  // Guided services share the account that owns the selector and settings.
+  // On Windows, the caller's Git Bash HOME can differ from Node's homedir.
+  if (isGuidedPluginRoot(pluginRoot)) env.HOME = homedir();
+  return env;
+}
+
+function serviceCommands(pluginRoot, script, subcommand) {
+  const env = serviceRuntimeEnv(pluginRoot);
+  const calls = [{ args: [script, subcommand], env }];
+  // An older Windows service can record its startup PID under the shell's
+  // HOME without binding a port yet. Give its own stop command both state
+  // locations so its existing PID ownership checks can still find it.
+  if (subcommand === "stop" && isWindows() && process.env.HOME &&
+      process.env.HOME !== env.HOME) {
+    // Let Git Bash resolve its own path syntax. Skip the compatibility
+    // command if that home has no state for an earlier launcher.
+    const runLegacyStop = [
+      'state="$HOME/.claude-smart"',
+      'for file in "$state/$2.pid" "$state/$2".*.pid; do',
+      '  if [[ -f "$file" ]]; then exec "$BASH" "$1" stop --inherited-home; fi',
+      'done',
+    ].join("\n");
+    calls.unshift({
+      args: ["-c", runLegacyStop, "claude-smart-stop", script, basename(script, "-service.sh")],
+      env: { ...env, HOME: process.env.HOME },
+    });
+  }
+  return calls;
 }
 
 function nodeArchiveSpec() {
@@ -5049,6 +5316,15 @@ function receivePreparedInstallSettings() {
 }
 
 function renderSharedClaudeHooks(path, pluginRoot, readOnly) {
+  const bashPathLiteral = (file) => {
+    const normalized = isWindows() ? file.replaceAll("\\", "/") : file;
+    return `'${normalized.replaceAll("'", "'\\''")}'`;
+  };
+  const home = bashPathLiteral(homedir());
+  // Inline assignments run after Git Bash has converted its inherited environment.
+  const serviceHome = isWindows()
+    ? `HOME="$(cygpath -u -- ${home})" USERPROFILE=${home} `
+    : `HOME=${home} `;
   const manifest = JSON.parse(readFileSync(path, "utf8"));
   if (readOnly) removePublishHooks(manifest);
   // Setup is the standalone dependency installer. These hooks only launch
@@ -5064,8 +5340,8 @@ function renderSharedClaudeHooks(path, pluginRoot, readOnly) {
         const serviceStart = args.trim() === "start" &&
           (script === "backend-service.sh" || script === "dashboard-service.sh");
         const file = join(pluginRoot, "scripts", serviceStart ? "guided-command.sh" : script);
-        const target = (isWindows() ? file.replaceAll("\\", "/") : file).replaceAll("'", "'\\''");
-        return [{ ...hook, command: `bash '${target}'${serviceStart ? ` ${script}` : ""}${args}` }];
+        const target = bashPathLiteral(file);
+        return [{ ...hook, command: `${serviceStart ? serviceHome : ""}bash ${target}${serviceStart ? ` ${script}` : ""}${args}` }];
       });
     }
   }
@@ -5910,6 +6186,9 @@ module.exports = {
   ensurePrivateNode,
   ensureUv,
   renderCodexHooksForNode,
+  renderSharedClaudeHooks,
+  runPluginService,
+  guidedServiceCutover,
   opencodeScopeConfigPaths,
   removeOpenCodeLegacyEntries,
   openCodeV2LoaderConflicts,

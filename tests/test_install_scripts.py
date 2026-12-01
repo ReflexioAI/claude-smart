@@ -692,49 +692,59 @@ def test_detached_spawn_does_not_hold_caller_stdio(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.skipif(
-    os.name == "nt" or shutil.which("flock") is None,
-    reason="exercises the POSIX flock install lock",
-)
-def test_detached_spawn_does_not_inherit_install_lock(tmp_path: Path) -> None:
-    """A detached child must not keep smart-install's lock after it exits.
+@pytest.mark.skipif(os.name == "nt", reason="exercises POSIX file descriptors")
+@pytest.mark.parametrize("keep_output", [False, True])
+def test_detached_spawn_does_not_inherit_install_lock(
+    tmp_path: Path, keep_output: bool
+) -> None:
+    """A live detached child must not keep any copy of the install lock."""
+    import fcntl
 
-    smart-install.sh holds ``install.lock`` through ``flock`` on fd 9 and
-    starts the backend and the dashboard build while still holding it. A
-    daemon that inherits fd 9 keeps the lock after the installer exits, so
-    every later smart-install -- the next update, or one a session start
-    triggers -- waits on ``flock 9`` forever.
-    """
     lock = tmp_path / "install.lock"
-    marker = tmp_path / "child.pid"
+    launcher_pid = tmp_path / "launcher.pid"
+    ready = tmp_path / "service.ready"
+    log = tmp_path / "service.log"
+    acquire = "import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)"
+    worker = (
+        "import os, sys, time; from pathlib import Path; "
+        "print('service output', flush=True); "
+        "Path(sys.argv[1]).write_text(f'ready {os.getpid()}'); time.sleep(30)"
+    )
     script = tmp_path / "spawn.sh"
     script.write_text(
-        "#!/usr/bin/env bash\n"
         "set -eu\n"
         f". {shlex.quote(str(LIB))}\n"
-        f"exec 9>{shlex.quote(str(lock))}\n"
-        "flock 9\n"
-        "claude_smart_spawn_detached sleep 30\n"
-        f"printf '%s\\n' \"$!\" > {shlex.quote(str(marker))}\n"
+        'exec 9<>"$1"\n'
+        f'"$2" -c {shlex.quote(acquire)}\n'
+        f"CLAUDE_SMART_SPAWN_KEEP_OUTPUT={int(keep_output)} "
+        f'claude_smart_spawn_detached "$2" -c {shlex.quote(worker)} "$3" >"$4" 2>&1\n'
+        'printf "%s\\n" "$!" > "$5"\n'
     )
 
     try:
-        subprocess.run(["bash", str(script)], check=True, timeout=15)
-        # The installer has exited; only the detached child can still hold it.
-        probe = subprocess.run(
-            ["flock", "-n", str(lock), "true"], check=False, timeout=15
+        subprocess.run(
+            [
+                "/bin/bash",
+                str(script),
+                str(lock),
+                sys.executable,
+                str(ready),
+                str(log),
+                str(launcher_pid),
+            ],
+            check=True,
+            timeout=15,
         )
+        pid = int(launcher_pid.read_text())
+        assert _wait_for_file_text(ready, f"ready {pid}") == f"ready {pid}"
+        os.kill(pid, 0)
+        assert log.read_text() == ("service output\n" if keep_output else "")
+        with lock.open("r+") as contender:
+            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
-        if marker.exists():
-            raw = marker.read_text().strip()
-            if raw.isdigit():
-                with suppress(ProcessLookupError, PermissionError):
-                    os.kill(int(raw), signal.SIGKILL)
-
-    assert probe.returncode == 0, (
-        "detached child inherited the install lock fd and kept the lock "
-        "after the spawning script exited"
-    )
+        if launcher_pid.exists():
+            with suppress(ProcessLookupError):
+                os.kill(int(launcher_pid.read_text()), signal.SIGKILL)
 
 
 def test_service_start_scripts_recover_missing_dependencies_without_cli_command() -> (
@@ -1417,7 +1427,15 @@ def _fake_claude_code_package(tmp_path: Path, smart_install: str) -> Path:
         shutil.copy2(REPO_ROOT / "plugin" / name, package_root / "plugin" / name)
     # Shared Node preparation invokes the real import-light repair owner.
     _copy_prepared_policy_owner(package_root / "plugin")
-    shutil.copy2(REPO_ROOT / "plugin/scripts/guided-command.sh", scripts)
+    for name in (
+        "guided-command.sh",
+        "guided-legacy-service-entry.sh",
+        "guided-legacy-service.sh",
+        "guided-service-state.sh",
+        "service-cutover-flock.py",
+        "service-cutover-lock.ps1",
+    ):
+        shutil.copy2(REPO_ROOT / "plugin/scripts" / name, scripts)
     # Local guided setup prepares the same complete runtime for every host.
     # Exercise real hook rendering and native admission, rather than stubbing
     # their validation as a successful settings publication.

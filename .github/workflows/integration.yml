@@ -136,6 +136,13 @@ jobs:
             uv sync --project plugin --locked --dry-run --python 3.12 --python-platform x86_64-pc-windows-msvc
           fi
 
+      - name: Check detached installer lock release on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          PYTHONPATH: plugin/src
+        run: uv run --no-project --with pytest --with 'filelock>=4.2.10' --with python-dotenv python -m pytest tests/test_install_scripts.py -k 'detached_spawn_does_not_inherit_install_lock' -q -o addopts=
+
       - name: Check dashboard build
         shell: bash
         run: |
@@ -152,7 +159,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             export CLAUDE_SMART_TEST_GIT_BASH="$(cygpath -aw "$BASH")"
           fi
-          uv run --no-project --with pytest --with 'filelock>=4.2.10' python -m pytest tests/test_search_publish_identity.py tests/test_host_integration_e2e.py tests/test_guided_service_dispatch.py -q -o addopts=
+          uv run --no-project --with pytest --with 'filelock>=4.2.10' python -m pytest tests/test_search_publish_identity.py tests/test_host_integration_e2e.py tests/test_guided_service_dispatch.py tests/test_guided_service_cutover.py -q -o addopts=
 
   integration:
     name: integration (${{ matrix.os }}, node ${{ matrix.node }})

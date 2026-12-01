@@ -641,6 +641,40 @@ def test_guided_uninstall_keeps_data_configuration_and_remaining_integration(
     assert (data / "sentinel").read_text() == "learned memories"
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX inspects archived launchers using lsof"
+)
+def test_uninstall_verifies_legacy_starts_before_removing_integration(
+    tmp_path: Path,
+) -> None:
+    installer, env = fake_guide(tmp_path)
+    state = tmp_path / ".claude-smart/guided-runtimes"
+    runtime = state / "runtime-Old001/plugin"
+    python = runtime / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+    scripts = runtime / "scripts"
+    scripts.mkdir()
+    _write_executable(scripts / "backend-service.sh", "#!/bin/sh\nexit 0\n")
+    (runtime / "guide-prepared-runtime").write_text(runtime.parent.name)
+    (state / "selected").write_text(runtime.parent.name)
+    _write_executable(tmp_path / "fake-bin/lsof", "#!/bin/sh\nexit 9\n")
+    result = subprocess.run(
+        [node_bin(), str(installer), "uninstall", "--host", "claude-code"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert "Could not establish that cached service launcher has finished" in (
+        result.stdout + result.stderr
+    )
+    log = tmp_path / "claude.log"
+    assert not log.exists() or "plugin uninstall" not in log.read_text()
+    assert (state / "selected").read_text() == runtime.parent.name
+
+
 @pytest.mark.parametrize("host", ["claude-code", "codex", "opencode"])
 def test_saved_native_target_is_not_exported_into_hook_identity(
     tmp_path: Path, host: str
