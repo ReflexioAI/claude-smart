@@ -870,23 +870,12 @@ claude_smart_admit_service_start() {
 }
 
 claude_smart_service_lock() {
-  local name="$1" root="$2" python helper state windows_bash windows_pid
-  python="$(claude_smart_plugin_python "$root")"
-  if [ ! -x "$python" ]; then
-    python="$(claude_smart_resolve_python)" || return 1
-  fi
-  helper="$root/scripts/service-start-compat.py"
-  state="$HOME/.claude-smart"
-  if claude_smart_is_windows; then
-    helper="$(claude_smart_to_windows_path "$helper")" || return 1
-    state="$(claude_smart_to_windows_path "$state")" || return 1
-    windows_bash="$(claude_smart_to_windows_path "$BASH")" || return 1
-    windows_pid="$(ps -p "$$" | awk 'NR==2 {print $4}')"
-    [[ "$windows_pid" =~ ^[1-9][0-9]*$ ]] || return 1
-    MSYS2_ARG_CONV_EXCL='*' "$python" -I "$helper" "$state" "$name" "$$" "$windows_bash" "$windows_pid"
-  else
-    "$python" -I "$helper" "$state" "$name" "$$"
-  fi
+  local name="$1" root="$2" state="$HOME/.claude-smart" staging status=0
+  . "$root/scripts/service-start-compat.sh" || return 75
+  staging="$(mktemp -d "$state/.$name-start.XXXXXX")" || return 75
+  claude_smart_publish_start_record "$name" "$root" "$state/$name.start.lock" "$staging" || status=$?
+  rm -rf "$staging"
+  return "$status"
 }
 
 claude_smart_service_unlock() {
