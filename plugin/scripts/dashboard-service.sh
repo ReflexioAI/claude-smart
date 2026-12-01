@@ -214,7 +214,7 @@ case "$CMD" in
     fi
     if [ ! -d "$DASHBOARD_DIR" ]; then emit_ok; exit 0; fi
     if marker_responds; then claude_smart_clear_dashboard_unavailable; emit_ok; exit 0; fi
-    if ! claude_smart_admit_guided_service_start "$PLUGIN_ROOT" "dashboard"; then
+    if ! claude_smart_admit_service_start "$PLUGIN_ROOT" "dashboard"; then
       emit_ok; exit 0
     fi
     if ! claude_smart_service_lock "dashboard"; then

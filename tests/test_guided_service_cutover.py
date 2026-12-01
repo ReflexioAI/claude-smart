@@ -30,7 +30,7 @@ lines.on("line", async (command) => {
 """
 HOOK = """
 . "$1/scripts/_lib.sh"
-claude_smart_admit_guided_service_start "$1" "$2" || exit $?
+claude_smart_admit_service_start "$1" "$2" || exit $?
 printf 'admitted\\n'
 read -r _
 """
@@ -70,7 +70,8 @@ def send(process, command):
     process.stdin.flush()
 
 
-def test_installer_waits_for_both_service_starts(tmp_path: Path):
+@pytest.mark.parametrize("guided_hooks", (True, False))
+def test_installer_waits_for_both_service_starts(tmp_path: Path, guided_hooks: bool):
     home = tmp_path.resolve()
     node = shutil.which("node")
     if not node:
@@ -106,8 +107,9 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
         flock.chmod(0o755)
         env["PATH"] = str(tool_dir) + os.pathsep + env["PATH"]
     (root / "guide-prepared-runtime").write_text(root.parent.name)
-    (root / "guide-service-cutover").write_text(root.parent.name)
-    (state / "selected").write_text(root.parent.name)
+    if guided_hooks:
+        (root / "guide-service-cutover").write_text(root.parent.name)
+        (state / "selected").write_text(root.parent.name)
     guide = [
         node,
         "-e",
@@ -163,6 +165,16 @@ def test_installer_waits_for_both_service_starts(tmp_path: Path):
         (state / "selected").write_text("runtime-Next01")
         send(controller, "release")
         assert guide_messages.get(timeout=20) == "released"
+        if not guided_hooks:
+            resumed = subprocess.run(
+                hook,
+                env=env,
+                input=b"finish\n",
+                capture_output=True,
+                timeout=20,
+            )
+            assert (resumed.returncode, resumed.stdout) == (0, b"admitted\n")
+            return
         stale = subprocess.run(
             hook,
             env=env,
@@ -351,7 +363,7 @@ def test_retained_guided_service_uses_account_and_selected_runtime(
         b'root="$(cd "$(dirname "$0")/.." && pwd -P)"\n'
         b'. "$root/scripts/_lib.sh"\n'
         b'service="${0##*/}"; service="${service%-service.sh}"\n'
-        b'if claude_smart_admit_guided_service_start "$root" "$service"; then\n'
+        b'if claude_smart_admit_service_start "$root" "$service"; then\n'
         b'    basename "$(dirname "$root")" > "$HOME/service-generation"\n'
         b'    node -p \'require("node:os").homedir()\' > "$HOME/service-native-home"\n'
         b"fi\n"
