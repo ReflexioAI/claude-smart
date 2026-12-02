@@ -281,7 +281,8 @@ def test_show_bounds_the_tuner_lookup(monkeypatch) -> None:
     monkeypatch.setattr(tuner, "_request", slow)
 
     assert tuner.pending_review_note() == ""
-    assert waits == [tuner._SHOW_TIMEOUT_SECONDS]
+    assert len(waits) == 1
+    assert 0 < waits[0] <= tuner._SHOW_TIMEOUT_SECONDS
 
 
 # --- the transport -----------------------------------------------------------

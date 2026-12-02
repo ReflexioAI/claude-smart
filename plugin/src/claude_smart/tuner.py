@@ -192,7 +192,9 @@ def _cost_note() -> str:
 
     return (
         "The tuners make model calls with your configured learning provider, on "
-        "your own login or API key: one call at a time, at most "
+        "your own login or API key (embedding requests, if your embeddings are "
+        "a remote provider, are not counted in these caps): one call at a time, "
+        "at most "
         f"{gates.SUBSCRIPTION_DAILY_CALLS} calls per tuner per day on a "
         f"subscription login (Claude Code, Codex, OpenCode) or "
         f"{gates.API_KEY_DAILY_CALLS} on an API key, and scheduled runs start "
@@ -240,7 +242,7 @@ def _pending(
 
     Args:
         after (int): The cursor to start from; 0 starts the scan.
-        timeout (float): Seconds to wait for each page.
+        timeout (float): Seconds to wait for each page (never past ``budget``).
         budget (float | None): Seconds for the whole read; past it, what was
             read so far is returned with the cursor to continue from.
 
@@ -251,10 +253,13 @@ def _pending(
     deadline = None if budget is None else time.monotonic() + budget
     cursor = after
     while True:
+        wait = (
+            timeout if deadline is None else min(timeout, deadline - time.monotonic())
+        )
         answer = _call(
             "GET",
             f"{_API}/profiles?after={cursor}&limit={_PAGE_LIMIT}",
-            timeout=timeout,
+            timeout=max(wait, 0.1),
         )
         body = answer.body if isinstance(answer.body, dict) else {}
         items = [item for item in body.get("items") or [] if isinstance(item, dict)]

@@ -421,7 +421,9 @@ chose at setup, on your own login or API key: Claude Code, Codex or OpenCode on
 their subscription login, or an API-key provider. The backend limits them:
 
 - one model call at a time, with the two tuners taking turns;
-- at most 10 calls per tuner per day on a subscription login, or 50 on an API key;
+- at most 10 model calls per tuner per day on a subscription login, or 50 on an API key
+  (embedding requests are not counted; they are local unless you chose a remote
+  embedding provider);
 - scheduled runs start only after 30 minutes without activity
   (`/claude-smart:tuner run` starts one now);
 - a rate limit from your provider pauses them for 5 hours;
