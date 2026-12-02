@@ -159,7 +159,9 @@ def test_run_defaults_to_the_skills_tuner(monkeypatch, capsys) -> None:
     monkeypatch.setattr(tuner, "_request", backend)
 
     assert _tuner(capsys, "run")[0] == 0
-    assert _tuner(capsys, "run", "preferences")[0] == 0
+    code, out = _tuner(capsys, "run", "preferences")
+    assert code == 0
+    assert "appears in `/claude-smart:tuner review`" in out
     assert [body for _m, _p, body in sent] == [
         {"tuner": "playbook"},
         {"tuner": "profile"},
@@ -365,12 +367,47 @@ def test_a_remote_backend_is_never_sent_a_tuner_request(
     def no_network(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("a remote backend must not be contacted")
 
-    monkeypatch.setattr(tuner._OPENER, "open", no_network)
+    monkeypatch.setattr(tuner, "_opener", no_network)
 
     code, out = _tuner(capsys, "on")
 
     assert code == 1
     assert "run only on claude-smart's local backend" in out
+    assert tuner.pending_review_note() == ""
+
+
+def test_transport_ignores_proxy_settings(monkeypatch, server) -> None:
+    url, seen = server
+    monkeypatch.setenv("REFLEXIO_URL", url)
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+
+    assert _REAL_REQUEST("GET", "api/offline_tuner/status").status == 200
+    assert [request["path"] for request in seen] == ["/api/offline_tuner/status"]
+
+
+def test_a_body_cut_short_is_a_transport_failure(monkeypatch) -> None:
+    monkeypatch.setenv("REFLEXIO_URL", "http://127.0.0.1:8071/")
+
+    class CutShort:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc: Any) -> None:
+            return None
+
+        def read(self) -> bytes:
+            raise tuner.http.client.IncompleteRead(b"{")
+
+    opener = tuner._opener()
+    monkeypatch.setattr(opener, "open", lambda *_a, **_k: CutShort())
+    monkeypatch.setattr(tuner, "_opener", lambda: opener)
+    monkeypatch.setattr(tuner, "_request", _REAL_REQUEST)
+
     assert tuner.pending_review_note() == ""
 
 

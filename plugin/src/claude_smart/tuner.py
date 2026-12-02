@@ -19,6 +19,7 @@ answers 404 and the command says the tuners are not available there.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import sys
 import time
@@ -71,7 +72,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+def _opener() -> urllib.request.OpenerDirector:
+    """An opener for this machine's backend: no proxy and no redirects.
+
+    An empty proxy table keeps proxy variables from routing the request (and
+    its API key) through a proxy.
+    """
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
 def _request(
@@ -110,11 +117,13 @@ def _request(
         headers["Authorization"] = f"Bearer {adapter.api_key}"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310 -- configured backend URL.
     try:
-        with _OPENER.open(request, timeout=timeout) as response:
-            return _Answer(response.status, _decode(response.read()))
-    except urllib.error.HTTPError as exc:
-        return _Answer(exc.code, _decode(exc.read()))
-    except (OSError, ValueError) as exc:
+        try:
+            with _opener().open(request, timeout=timeout) as response:
+                return _Answer(response.status, _decode(response.read()))
+        except urllib.error.HTTPError as exc:
+            return _Answer(exc.code, _decode(exc.read()))
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        # Also a body cut short mid-read (``IncompleteRead``), on either path.
         raise _Unreachable(f"{adapter.url}: {exc}") from exc
 
 
@@ -297,6 +306,11 @@ def _run(name: str) -> str:
     body = answer.body if isinstance(answer.body, dict) else {}
     if body.get("status") == "queue_empty":
         return f"The {name} tuner has nothing left to tune today.\n"
+    if name == "preferences":
+        return (
+            "Started the preferences tuner. It runs in the background; any "
+            f"correction it proposes appears in `{_COMMAND} review`.\n"
+        )
     return (
         f"Started the {name} tuner. It runs in the background; check "
         f"`{_COMMAND} status` for the outcome.\n"
