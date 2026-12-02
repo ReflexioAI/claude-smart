@@ -604,12 +604,11 @@ User installs run `npm ci --omit=dev` before `npm run build`, so everything
 `@types/react-dom`). The shadcn CLI is not a dependency: `app/shadcn.css` is a
 copy of the `shadcn/tailwind.css` export; its header names the source version.
 
-The `postcss` override in `package.json` came from the npm audit fix in PR #42:
-Next.js declares an exact older internal PostCSS (`8.4.31` for Next 16.2.6), and
-the override replaces it with `8.5.10`. As of 2026-11-07, `npm audit` without
-the override also reports PostCSS advisories up to `<=8.5.22`, so `8.5.10` no
-longer clears them; raising or removing the override (or the Next.js upgrade
-that makes it unnecessary) needs an owner decision.
+The `postcss` override in `package.json` pins the PostCSS that Next.js uses
+internally (Next.js declares an exact older internal PostCSS). It was added by
+the npm audit fix in PR #42 and raised to `8.5.23` in PR #225 to clear the
+PostCSS advisories up to `<=8.5.22`. Raising it further or removing it (or the
+Next.js upgrade that makes it unnecessary) needs an owner decision.
 
 **Next.js 16 caveat** — the same one reflexio/docs flags: APIs and
 conventions differ from anything pre-16. Before touching route handlers or
