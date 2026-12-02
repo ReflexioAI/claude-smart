@@ -92,7 +92,7 @@ def no_live_tuner_requests(monkeypatch):
     """Tuner requests must not reach a backend left running on this machine."""
     from claude_smart import tuner
 
-    def unreachable(method, path, body=None):
+    def unreachable(method, path, body=None, **_kwargs):
         raise tuner._Unreachable("tests do not reach a live backend")
 
     monkeypatch.setattr(tuner, "_request", unreachable)

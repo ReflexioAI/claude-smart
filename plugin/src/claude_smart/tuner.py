@@ -21,26 +21,30 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlparse
 
+from claude_smart.context_format import is_local_reflexio_host
 from claude_smart.reflexio_adapter import Adapter, sanitize_server_message
 
 _API = "api/offline_tuner"
 # The server answers within its own request backstop (60 s by default; run
 # admission gets half of it), so a client wait just past that is enough.
 _TIMEOUT_SECONDS = 65
+# ``show`` only adds a footer line, so it never waits long for one.
+_SHOW_TIMEOUT_SECONDS = 3
 _PAGE_LIMIT = 20
 _RECENT_TICKS = 5
 # Public tuner names -> the server's wire names. The first is run's default.
 _TUNERS = {"skills": "playbook", "preferences": "profile"}
+_COMMAND = "/claude-smart:tuner"
 _USAGE = (
-    "usage: /tuner [status | on | off | run [skills|preferences] | review | "
-    "confirm <id> | reject <id>]\n"
+    f"usage: {_COMMAND} [status | on | off | run [skills|preferences] | "
+    "review [cursor] | confirm <id> | reject <id>]\n"
 )
 
 
@@ -56,21 +60,46 @@ class _Unreachable(RuntimeError):
     """The backend could not be reached at all."""
 
 
-def _request(method: str, path: str, body: dict[str, Any] | None = None) -> _Answer:
-    """Send one request to the configured Reflexio backend.
+class _NotLocal(RuntimeError):
+    """The configured backend is not on this machine; nothing was sent."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Answer a redirect as itself, so the API key never follows one."""
+
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _request(
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    timeout: float = _TIMEOUT_SECONDS,
+) -> _Answer:
+    """Send one request to the configured Reflexio backend on this machine.
 
     Args:
         method (str): HTTP method.
         path (str): Path relative to the backend root, without a leading slash.
         body (dict[str, Any] | None): JSON body, if any.
+        timeout (float): Seconds to wait for the answer.
 
     Returns:
-        _Answer: The status code and decoded body; HTTP errors are answers too.
+        _Answer: The status code and decoded body; HTTP errors (and redirects,
+        which are never followed) are answers too.
 
     Raises:
+        _NotLocal: The configured backend is remote, so nothing was sent.
         _Unreachable: The backend did not answer.
     """
     adapter = Adapter()
+    if not is_local_reflexio_host(urlparse(adapter.url).hostname):
+        raise _NotLocal(adapter.url)
     url = urljoin(adapter.url.rstrip("/") + "/", path)
     headers = {"Accept": "application/json"}
     data = None
@@ -81,7 +110,7 @@ def _request(method: str, path: str, body: dict[str, Any] | None = None) -> _Ans
         headers["Authorization"] = f"Bearer {adapter.api_key}"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310 -- configured backend URL.
     try:
-        with urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS) as response:  # noqa: S310 -- configured backend URL.
+        with _OPENER.open(request, timeout=timeout) as response:
             return _Answer(response.status, _decode(response.read()))
     except urllib.error.HTTPError as exc:
         return _Answer(exc.code, _decode(exc.read()))
@@ -109,10 +138,21 @@ class _Failed(RuntimeError):
     """A request failed; the message is ready for the user."""
 
 
-def _call(method: str, path: str, body: dict[str, Any] | None = None) -> _Answer:
+def _call(
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    timeout: float = _TIMEOUT_SECONDS,
+) -> _Answer:
     """Send one request and turn every failure into a user-facing ``_Failed``."""
     try:
-        answer = _request(method, path, body)
+        answer = _request(method, path, body, timeout=timeout)
+    except _NotLocal as exc:
+        raise _Failed(
+            f"The offline tuners run only on claude-smart's local backend, and "
+            f"Reflexio is configured at {exc}. Nothing was sent."
+        ) from exc
     except _Unreachable as exc:
         raise _Failed(
             f"Failed to reach reflexio ({exc}). Check ~/.claude-smart/backend.log "
@@ -124,7 +164,7 @@ def _call(method: str, path: str, body: dict[str, Any] | None = None) -> _Answer
     if refusal is not None:
         code, message = refusal
         hint = (
-            " Turn them on with `/tuner on`."
+            f" Turn them on with `{_COMMAND} on`."
             if code == "offline_tuner_disabled"
             else ""
         )
@@ -156,40 +196,69 @@ def _cost_note() -> str:
 
 def _switch(enabled: bool) -> str:
     answer = _call("PUT", f"{_API}/config", {"enabled": enabled})
-    saved = isinstance(answer.body, dict) and answer.body.get("enabled") is True
-    if not saved:
-        return "Offline tuners are off. Turn them back on with `/tuner on`.\n"
+    saved = answer.body.get("enabled") if isinstance(answer.body, dict) else None
+    if saved is not enabled:
+        raise _Failed(
+            "Reflexio did not confirm the change; the tuners may still be "
+            f"{'off' if enabled else 'on'}. Check with `{_COMMAND} status`."
+        )
+    if not enabled:
+        return f"Offline tuners are off. Turn them back on with `{_COMMAND} on`.\n"
     return (
         "Offline tuners are on. They run once a day, one tuner at a time; "
-        "`/tuner run` starts one now.\n"
+        f"`{_COMMAND} run` starts one now.\n"
         + _cost_note()
-        + "Turn them off with `/tuner off`.\n"
+        + f"Turn them off with `{_COMMAND} off`.\n"
     )
 
 
-def _pending(limit: int) -> tuple[list[dict[str, Any]], bool]:
-    """Up to ``limit`` pending corrections, and whether more are waiting."""
-    found: list[dict[str, Any]] = []
-    for items, more in _pages():
-        found.extend(items)
-        if len(found) >= limit:
-            return found[:limit], more or len(found) > limit
-    return found, False
+@dataclass(frozen=True)
+class _Pending:
+    """Pending corrections read so far, and the cursor to read on from."""
+
+    items: list[dict[str, Any]]
+    next_cursor: int | None
 
 
-def _pages() -> Iterator[tuple[list[dict[str, Any]], bool]]:
-    """Every page of pending corrections, with whether another page follows."""
-    cursor = 0
+def _pending(
+    after: int = 0, *, timeout: float = _TIMEOUT_SECONDS, budget: float | None = None
+) -> _Pending:
+    """Read pending corrections from ``after`` until a page holds some.
+
+    A page scans a bounded number of proposals, so it can be empty while
+    later pages are not; this keeps reading until it has corrections to show
+    or the scan ends.
+
+    Args:
+        after (int): The cursor to start from; 0 starts the scan.
+        timeout (float): Seconds to wait for each page.
+        budget (float | None): Seconds for the whole read; past it, what was
+            read so far is returned with the cursor to continue from.
+
+    Returns:
+        _Pending: The corrections found and the cursor after them (None when
+        the scan is complete).
+    """
+    deadline = None if budget is None else time.monotonic() + budget
+    cursor = after
     while True:
-        answer = _call("GET", f"{_API}/profiles?after={cursor}&limit={_PAGE_LIMIT}")
+        answer = _call(
+            "GET",
+            f"{_API}/profiles?after={cursor}&limit={_PAGE_LIMIT}",
+            timeout=timeout,
+        )
         body = answer.body if isinstance(answer.body, dict) else {}
         items = [item for item in body.get("items") or [] if isinstance(item, dict)]
         following = body.get("next_cursor")
         if not (isinstance(following, int) and following > cursor):
-            yield items, False
-            return
-        yield items, True
+            return _Pending(items, None)
+        if items or (deadline is not None and time.monotonic() >= deadline):
+            return _Pending(items, following)
         cursor = following
+
+
+def _count(found: _Pending) -> str:
+    return f"{len(found.items)}{'+' if found.next_cursor is not None else ''}"
 
 
 def _status() -> str:
@@ -214,13 +283,12 @@ def _status() -> str:
                 f"- {tick.get('progress_day')} skill #{tick.get('user_playbook_id')}: "
                 f"{tick.get('outcome')}"
             )
-    pending, more = _pending(_PAGE_LIMIT)
-    count = f"{len(pending)}{'+' if more else ''}"
-    lines.append(f"Preference corrections awaiting review: {count}")
-    if pending:
-        lines.append("Review them with `/tuner review`.")
+    pending = _pending()
+    lines.append(f"Preference corrections awaiting review: {_count(pending)}")
+    if pending.items:
+        lines.append(f"Review them with `{_COMMAND} review`.")
     if not body.get("enabled"):
-        lines.append("Turn the tuners on with `/tuner on`.")
+        lines.append(f"Turn the tuners on with `{_COMMAND} on`.")
     return "\n".join(lines) + "\n"
 
 
@@ -231,7 +299,7 @@ def _run(name: str) -> str:
         return f"The {name} tuner has nothing left to tune today.\n"
     return (
         f"Started the {name} tuner. It runs in the background; check "
-        "`/tuner status` for the outcome.\n"
+        f"`{_COMMAND} status` for the outcome.\n"
     )
 
 
@@ -239,9 +307,9 @@ def _one_line(text: Any) -> str:
     return " ".join(str(text or "").split())
 
 
-def _review() -> str:
-    pending, more = _pending(_PAGE_LIMIT)
-    if not pending:
+def _review(after: int) -> str:
+    pending = _pending(after)
+    if not pending.items:
         return "No preference corrections are awaiting review.\n"
     lines = [
         (
@@ -249,36 +317,43 @@ def _review() -> str:
             "is served in place of the preference it corrects, marked provisional."
         )
     ]
-    for item in pending:
+    for item in pending.items:
         lines.append(f"\n{item.get('proposal_id')} (project `{item.get('user_id')}`)")
         lines.append(f"  current:  {_one_line(item.get('current_content'))}")
         lines.append(f"  proposed: {_one_line(item.get('proposed_content'))}")
         for cited in item.get("evidence") or []:
             if isinstance(cited, dict):
                 lines.append(f'  evidence: "{_one_line(cited.get("quote"))}"')
-    if more:
-        lines.append("\nMore corrections are waiting; settle these to see the rest.")
+    if pending.next_cursor is not None:
+        lines.append(
+            "\nMore may be waiting: "
+            f"`{_COMMAND} review {pending.next_cursor}` shows the next ones."
+        )
     lines.append(
-        "\nConfirm one with `/tuner confirm <id>` or reject it with "
-        "`/tuner reject <id>`."
+        f"\nConfirm one with `{_COMMAND} confirm <id>` or reject it with "
+        f"`{_COMMAND} reject <id>`."
     )
     return "\n".join(lines) + "\n"
 
 
+def _owner(proposal_id: str) -> Any:
+    """The owner the listing names for a pending correction, or None."""
+    cursor: int | None = 0
+    while cursor is not None:
+        pending = _pending(cursor)
+        for item in pending.items:
+            if item.get("proposal_id") == proposal_id:
+                return item.get("user_id")
+        cursor = pending.next_cursor
+    return None
+
+
 def _settle(action: str, proposal_id: str) -> str:
-    owner = next(
-        (
-            item.get("user_id")
-            for items, _more in _pages()
-            for item in items
-            if item.get("proposal_id") == proposal_id
-        ),
-        None,
-    )
+    owner = _owner(proposal_id)
     if not isinstance(owner, str) or not owner:
         raise _Failed(
             f"No pending correction has id {proposal_id}. "
-            "List them with `/tuner review`."
+            f"List them with `{_COMMAND} review`."
         )
     path = f"{_API}/profiles/{quote(proposal_id, safe='')}/{action}"
     _call("POST", path, {"user_id": owner})
@@ -300,15 +375,15 @@ def pending_review_note() -> str:
         str: The line, or ``""``.
     """
     try:
-        pending, more = _pending(_PAGE_LIMIT)
+        pending = _pending(timeout=_SHOW_TIMEOUT_SECONDS, budget=_SHOW_TIMEOUT_SECONDS)
     except _Failed:
         return ""
-    if not pending:
+    if not pending.items:
         return ""
     return (
-        f"\n{len(pending)}{'+' if more else ''} preference correction(s) from the "
-        "offline tuner await your review. Until you decide, searches serve them "
-        "marked provisional. Review them with `/tuner review`.\n"
+        f"\n{_count(pending)} preference correction(s) from the offline tuner "
+        "await your review. Until you decide, searches serve them marked "
+        f"provisional. Review them with `{_COMMAND} review`.\n"
     )
 
 
@@ -336,7 +411,9 @@ def cmd_tuner(args: argparse.Namespace) -> int:
             case "run", [] | ["skills" | "preferences"]:
                 output = _run(rest[0] if rest else next(iter(_TUNERS)))
             case "review", []:
-                output = _review()
+                output = _review(0)
+            case "review", [cursor] if cursor.isdigit():
+                output = _review(int(cursor))
             case (("confirm" | "reject"), [proposal_id]):
                 output = _settle(action, proposal_id)
             case _:

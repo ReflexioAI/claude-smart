@@ -93,7 +93,9 @@ def backend(
     app.dependency_overrides[get_local_tuner_context] = lambda: context
     client = TestClient(app)
 
-    def through_app(method: str, path: str, body: dict[str, Any] | None = None):
+    def through_app(
+        method: str, path: str, body: dict[str, Any] | None = None, **_kwargs: Any
+    ):
         response = client.request(method, "/" + path, json=body)
         return tuner._Answer(response.status_code, response.json())
 
@@ -118,7 +120,7 @@ def test_switch_round_trip_on_every_route(backend, capsys) -> None:
     code, out = _tuner(capsys, "status")
     assert code == 0, out
     assert "Offline tuners: off" in out
-    assert "Turn the tuners on with `/tuner on`." in out
+    assert "Turn the tuners on with `/claude-smart:tuner on`." in out
 
     code, out = _tuner(capsys, "on")
     assert code == 0, out
@@ -137,7 +139,7 @@ def test_run_while_off_is_refused_with_the_way_to_switch_on(backend, capsys) -> 
     code, out = _tuner(capsys, "run")
     assert code == 1
     assert "Refused (offline_tuner_disabled)" in out
-    assert "/tuner on" in out
+    assert "/claude-smart:tuner on" in out
 
 
 def test_review_with_nothing_pending(backend, capsys) -> None:

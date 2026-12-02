@@ -1,7 +1,7 @@
 ---
 name: tuner
 description: Switch on, run, or review claude-smart's local offline tuners for skills and preferences
-argument-hint: [status | on | off | run [skills|preferences] | review | confirm <id> | reject <id>]
+argument-hint: "[status | on | off | run [skills|preferences] | review [cursor] | confirm <id> | reject <id>]"
 allowed-tools: Bash(bash:*)
 ---
 

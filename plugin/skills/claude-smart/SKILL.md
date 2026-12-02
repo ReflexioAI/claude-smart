@@ -18,7 +18,7 @@ shell commands there.
 - Show learned state: `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh show`
 - Learn from the latest turn: `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh learn`
 - Learn with a note: `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh learn --note "<note>"`
-- Offline tuners (status, on, off, run now, review corrections): `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh tuner <action>`, where `<action>` is `status` (the default), `on`, `off`, `run [skills|preferences]`, `review`, `confirm <id>`, or `reject <id>`
+- Offline tuners (status, on, off, run now, review corrections): `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh tuner <action>`, where `<action>` is `status` (the default), `on`, `off`, `run [skills|preferences]`, `review [cursor]`, `confirm <id>`, or `reject <id>`
 - Restart backend/dashboard: `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh restart`
 - Clear all learned state: `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh clear-all --yes`
 

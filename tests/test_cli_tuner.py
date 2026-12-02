@@ -48,7 +48,9 @@ class FakeBackend:
         self.pages = pages or [[]]
         self.calls: list[tuple[str, str, Any]] = []
 
-    def __call__(self, method: str, path: str, body: Any = None) -> tuner._Answer:
+    def __call__(
+        self, method: str, path: str, body: Any = None, **_kwargs: Any
+    ) -> tuner._Answer:
         self.calls.append((method, path, body))
         if path.startswith("api/offline_tuner/profiles?"):
             cursor = int(path.split("after=")[1].split("&")[0])
@@ -130,21 +132,26 @@ def test_review_shows_each_correction_on_one_line_per_field(
     assert "marked provisional" in out
 
 
-def test_review_stops_at_a_page_and_says_more_are_waiting(monkeypatch, capsys) -> None:
-    many = [_correction(f"p-{n}") for n in range(tuner._PAGE_LIMIT)]
-    monkeypatch.setattr(tuner, "_request", FakeBackend([many, [_correction("p-x")]]))
+def test_review_pages_on_from_the_cursor_it_prints(monkeypatch, capsys) -> None:
+    pages = [[_correction("p-1")], [], [_correction("p-2")]]
+    monkeypatch.setattr(tuner, "_request", FakeBackend(pages))
 
     code, out = _tuner(capsys, "review")
-
     assert code == 0, out
-    assert "p-x" not in out
-    assert "More corrections are waiting" in out
+    assert "p-1" in out and "p-2" not in out
+    assert "`/claude-smart:tuner review 1` shows the next ones" in out
+
+    # An empty page does not end the scan: the next correction is found.
+    code, out = _tuner(capsys, "review", "1")
+    assert code == 0, out
+    assert "p-2" in out and "p-1" not in out
+    assert "shows the next ones" not in out
 
 
 def test_run_defaults_to_the_skills_tuner(monkeypatch, capsys) -> None:
     sent: list[Any] = []
 
-    def backend(method: str, path: str, body: Any = None) -> tuner._Answer:
+    def backend(method: str, path: str, body: Any = None, **_kw: Any) -> tuner._Answer:
         sent.append((method, path, body))
         answer = schema.OfflineTunerRunResponse(status="accepted", tuner=body["tuner"])
         return tuner._Answer(202, answer.model_dump())
@@ -161,7 +168,7 @@ def test_run_defaults_to_the_skills_tuner(monkeypatch, capsys) -> None:
 
 @pytest.mark.parametrize(
     "words",
-    [["bogus"], ["run", "everything"], ["confirm"], ["on", "now"]],
+    [["bogus"], ["run", "everything"], ["confirm"], ["on", "now"], ["review", "-1"]],
 )
 def test_bad_usage_sends_nothing(monkeypatch, capsys, words) -> None:
     backend = FakeBackend()
@@ -170,7 +177,7 @@ def test_bad_usage_sends_nothing(monkeypatch, capsys, words) -> None:
     code, out = _tuner(capsys, *words)
 
     assert code == 1
-    assert "usage: /tuner" in out
+    assert "usage: /claude-smart:tuner" in out
     assert backend.calls == []
 
 
@@ -188,7 +195,19 @@ def test_a_server_refusal_is_shown_in_its_own_words(monkeypatch, capsys) -> None
 
     assert code == 1
     assert "Refused (codex_allowance_low): Less than 25% of Codex is left." in out
-    assert "/tuner on" not in out
+    assert "tuner on" not in out
+
+
+@pytest.mark.parametrize("body", [None, {}, {"enabled": "false"}, {"enabled": True}])
+def test_switching_off_needs_the_backend_to_confirm_it(
+    monkeypatch, capsys, body
+) -> None:
+    monkeypatch.setattr(tuner, "_request", lambda *_a, **_k: tuner._Answer(200, body))
+
+    code, out = _tuner(capsys, "off")
+
+    assert code == 1
+    assert "Reflexio did not confirm the change" in out
 
 
 def test_a_backend_without_the_routes_is_named(monkeypatch, capsys) -> None:
@@ -225,7 +244,35 @@ def test_show_mentions_corrections_awaiting_review(monkeypatch, capsys) -> None:
 
     out = capsys.readouterr().out
     assert "1 preference correction(s) from the offline tuner" in out
-    assert "/tuner review" in out
+    assert "/claude-smart:tuner review" in out
+
+
+def test_show_is_unchanged_when_the_tuner_lookup_fails(monkeypatch, capsys) -> None:
+    class EmptyAdapter:
+        url = "http://localhost:8071/"
+        read_errors = ()
+
+        def fetch_all(self, **_kwargs):
+            return [], [], []
+
+    monkeypatch.setattr(cli.ids, "resolve_user_id", lambda: "project-a")
+    monkeypatch.setattr(cli, "Adapter", EmptyAdapter)
+
+    assert cli.cmd_show(argparse.Namespace(project=None)) == 0
+    assert "correction" not in capsys.readouterr().out
+
+
+def test_show_bounds_the_tuner_lookup(monkeypatch) -> None:
+    waits: list[float] = []
+
+    def slow(method: str, path: str, body: Any = None, *, timeout: float) -> Any:
+        waits.append(timeout)
+        raise tuner._Unreachable("timed out")
+
+    monkeypatch.setattr(tuner, "_request", slow)
+
+    assert tuner.pending_review_note() == ""
+    assert waits == [tuner._SHOW_TIMEOUT_SECONDS]
 
 
 # --- the transport -----------------------------------------------------------
@@ -248,6 +295,12 @@ def server() -> Iterator[tuple[str, list[dict[str, Any]]]]:
                     "body": json.loads(raw) if raw else None,
                 }
             )
+            if self.path.endswith("/moved"):
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             status = 409 if self.path.endswith("/run") else 200
             payload = json.dumps({"detail": {"code": "x", "message": "y"}}).encode()
             self.send_response(status)
@@ -287,6 +340,38 @@ def test_transport_sends_json_and_the_api_key(monkeypatch, server) -> None:
         "auth": "Bearer secret-key",
         "body": {"enabled": True},
     }
+
+
+def test_transport_does_not_follow_a_redirect(monkeypatch, server) -> None:
+    url, seen = server
+    monkeypatch.setenv("REFLEXIO_URL", url)
+    monkeypatch.setenv("REFLEXIO_API_KEY", "secret-key")
+
+    answer = _REAL_REQUEST("GET", "api/offline_tuner/moved")
+
+    assert answer.status == 302
+    assert [request["path"] for request in seen] == ["/api/offline_tuner/moved"]
+
+
+@pytest.mark.parametrize(
+    "url", ["https://www.reflexio.ai/", "http://10.0.0.5:8071/", "http://example.test/"]
+)
+def test_a_remote_backend_is_never_sent_a_tuner_request(
+    monkeypatch, capsys, url
+) -> None:
+    monkeypatch.setenv("REFLEXIO_URL", url)
+    monkeypatch.setattr(tuner, "_request", _REAL_REQUEST)
+
+    def no_network(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("a remote backend must not be contacted")
+
+    monkeypatch.setattr(tuner._OPENER, "open", no_network)
+
+    code, out = _tuner(capsys, "on")
+
+    assert code == 1
+    assert "run only on claude-smart's local backend" in out
+    assert tuner.pending_review_note() == ""
 
 
 def test_transport_raises_when_nothing_answers(monkeypatch) -> None:

@@ -444,7 +444,7 @@ equivalent action.
 | `/claude-smart:dashboard` | `open claude-smart dashboard` | Open the dashboard in your browser, auto-starting the reflexio backend and dashboard services if they aren't already running. |
 | `/claude-smart:show` | `claude-smart show` | Print current project-specific skills, shared skills, and the current project's preferences so you can audit learned state manually. |
 | `/claude-smart:learn [note]` | `claude-smart learn with note "optional note"` | Flag the most recent turn as a correction (for cases the automatic heuristic missed) and force reflexio to run extraction *now* on the session's unpublished interactions. The optional note becomes the correction description the extractor sees. |
-| `/claude-smart:tuner [action]` | `claude-smart tuner on` | Manage the opt-in [offline tuners](#offline-tuners): `status` (the default), `on`, `off`, `run [skills\|preferences]` to start one now, `review` to list pending preference corrections, and `confirm <id>` or `reject <id>` to settle one. |
+| `/claude-smart:tuner [action]` | `claude-smart tuner on` | Manage the opt-in [offline tuners](#offline-tuners): `status` (the default), `on`, `off`, `run [skills\|preferences]` to start one now, `review [cursor]` to list pending preference corrections, and `confirm <id>` or `reject <id>` to settle one. |
 | `/claude-smart:restart` | `restart claude-smart` | Restart the reflexio backend and dashboard to pick up new changes (e.g. after upgrading the plugin or editing local reflexio code). |
 | `/claude-smart:clear-all` | `clear all claude-smart learnings` | **Destructive.** Delete *all* reflexio interactions, preferences, and skills. Use when you want to wipe learned state and start fresh. |
 

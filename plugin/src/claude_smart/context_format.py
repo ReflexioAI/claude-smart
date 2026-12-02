@@ -46,7 +46,7 @@ _MARKER_TITLE_MAX_CHARS = 60
 # here would load the server package on every hook, so a test holds the two
 # spellings equal.
 PROVISIONAL_PROFILE_FEATURE = "_profile_tuning"
-PROVISIONAL_LABEL = "Provisional (pending your review with /tuner review)"
+PROVISIONAL_LABEL = "Provisional (pending your review: /claude-smart:tuner review)"
 
 
 def _first_nonempty(*values: Any) -> str:
@@ -664,9 +664,21 @@ def _remote_reflexio_origin() -> str:
     parsed = urlparse(raw)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return ""
-    if (parsed.hostname or "").lower() in _LOCAL_REFLEXIO_HOSTS:
+    if is_local_reflexio_host(parsed.hostname):
         return ""
     return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+
+
+def is_local_reflexio_host(hostname: str | None) -> bool:
+    """Whether a Reflexio URL's host is this machine's loopback.
+
+    Args:
+        hostname (str | None): The URL's parsed hostname.
+
+    Returns:
+        bool: True for a loopback host name or address.
+    """
+    return (hostname or "").lower() in _LOCAL_REFLEXIO_HOSTS
 
 
 def _title_from_content(content: str, limit: int = 80) -> str:
