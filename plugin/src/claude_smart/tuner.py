@@ -107,7 +107,8 @@ def _request(
     adapter = Adapter()
     if not is_local_reflexio_host(urlparse(adapter.url).hostname):
         raise _NotLocal(adapter.url)
-    url = urljoin(adapter.url.rstrip("/") + "/", path)
+    # Origin-relative, like the Reflexio client: a path in the URL is ignored.
+    url = urljoin(adapter.url, "/" + path)
     headers = {"Accept": "application/json"}
     data = None
     if body is not None:

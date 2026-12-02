@@ -352,6 +352,15 @@ def test_transport_sends_json_and_the_api_key(monkeypatch, server) -> None:
     }
 
 
+def test_transport_resolves_routes_from_the_origin(monkeypatch, server) -> None:
+    url, seen = server
+    monkeypatch.setenv("REFLEXIO_URL", url + "dashboard/")
+
+    _REAL_REQUEST("GET", "api/offline_tuner/status")
+
+    assert [request["path"] for request in seen] == ["/api/offline_tuner/status"]
+
+
 def test_transport_does_not_follow_a_redirect(monkeypatch, server) -> None:
     url, seen = server
     monkeypatch.setenv("REFLEXIO_URL", url)
