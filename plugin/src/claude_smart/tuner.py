@@ -327,8 +327,9 @@ def _review(after: int) -> str:
         return "No preference corrections are awaiting review.\n"
     lines = [
         (
-            "Preference corrections awaiting review. Until you decide, each one "
-            "is served in place of the preference it corrects, marked provisional."
+            "Preference corrections awaiting review. While the tuners are on, "
+            "each one is served in place of the preference it corrects, marked "
+            "provisional, until you decide."
         )
     ]
     for item in pending.items:
@@ -396,8 +397,8 @@ def pending_review_note() -> str:
         return ""
     return (
         f"\n{_count(pending)} preference correction(s) from the offline tuner "
-        "await your review. Until you decide, searches serve them marked "
-        f"provisional. Review them with `{_COMMAND} review`.\n"
+        "await your review. While the tuners are on, searches serve them "
+        f"marked provisional. Review them with `{_COMMAND} review`.\n"
     )
 
 
@@ -426,7 +427,7 @@ def cmd_tuner(args: argparse.Namespace) -> int:
                 output = _run(rest[0] if rest else next(iter(_TUNERS)))
             case "review", []:
                 output = _review(0)
-            case "review", [cursor] if cursor.isdigit():
+            case "review", [cursor] if cursor.isascii() and cursor.isdigit():
                 output = _review(int(cursor))
             case (("confirm" | "reject"), [proposal_id]):
                 output = _settle(action, proposal_id)

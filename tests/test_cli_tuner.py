@@ -170,7 +170,14 @@ def test_run_defaults_to_the_skills_tuner(monkeypatch, capsys) -> None:
 
 @pytest.mark.parametrize(
     "words",
-    [["bogus"], ["run", "everything"], ["confirm"], ["on", "now"], ["review", "-1"]],
+    [
+        ["bogus"],
+        ["run", "everything"],
+        ["confirm"],
+        ["on", "now"],
+        ["review", "-1"],
+        ["review", "\u00b2"],
+    ],
 )
 def test_bad_usage_sends_nothing(monkeypatch, capsys, words) -> None:
     backend = FakeBackend()
