@@ -398,6 +398,38 @@ Open the session's detail page in the [dashboard](http://localhost:3001) to see 
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for hooks, data flow, and reflexio details.
 
+## Offline tuners
+
+Two optional tuners improve what claude-smart has already learned, on the
+local backend only. The **skills tuner** reviews project-specific skills
+against the sessions that used them and publishes sharper versions. The
+**preferences tuner** checks preferences against what you said in later
+conversations and proposes corrections. Each skill and preference gets its
+turn once a day. A proposed correction is used right away: the context
+claude-smart injects serves it in place of the old preference, labelled
+*provisional*, until you confirm or reject it. `/claude-smart:show` says how
+many await review; `/claude-smart:tuner review` lists them, and
+`/claude-smart:tuner confirm <id>` or `reject <id>` settles one.
+
+They are **off** until you run `/claude-smart:tuner on`, and
+`/claude-smart:tuner off` switches both off again (a run in progress stops
+before its next model call). Pending corrections are kept while they are off,
+but are not used.
+
+**What they cost.** The tuners make model calls with the learning provider you
+chose at setup, on your own login or API key: Claude Code, Codex or OpenCode on
+their subscription login, or an API-key provider. The backend limits them:
+
+- one model call at a time, with the two tuners taking turns;
+- at most 10 calls per tuner per day on a subscription login, or 50 on an API key;
+- scheduled runs start only after 30 minutes without activity
+  (`/claude-smart:tuner run` starts one now);
+- a rate limit from your provider pauses them for 5 hours;
+- on Codex, they wait while less than 25% of your allowance is left.
+
+`/claude-smart:tuner status` shows whether they are on, the skills tuner's
+recent runs, and how many corrections await review.
+
 ---
 
 ## Commands
@@ -412,6 +444,7 @@ equivalent action.
 | `/claude-smart:dashboard` | `open claude-smart dashboard` | Open the dashboard in your browser, auto-starting the reflexio backend and dashboard services if they aren't already running. |
 | `/claude-smart:show` | `claude-smart show` | Print current project-specific skills, shared skills, and the current project's preferences so you can audit learned state manually. |
 | `/claude-smart:learn [note]` | `claude-smart learn with note "optional note"` | Flag the most recent turn as a correction (for cases the automatic heuristic missed) and force reflexio to run extraction *now* on the session's unpublished interactions. The optional note becomes the correction description the extractor sees. |
+| `/claude-smart:tuner [action]` | `claude-smart tuner on` | Manage the opt-in [offline tuners](#offline-tuners): `status` (the default), `on`, `off`, `run [skills\|preferences]` to start one now, `review` to list pending preference corrections, and `confirm <id>` or `reject <id>` to settle one. |
 | `/claude-smart:restart` | `restart claude-smart` | Restart the reflexio backend and dashboard to pick up new changes (e.g. after upgrading the plugin or editing local reflexio code). |
 | `/claude-smart:clear-all` | `clear all claude-smart learnings` | **Destructive.** Delete *all* reflexio interactions, preferences, and skills. Use when you want to wipe learned state and start fresh. |
 
