@@ -397,7 +397,7 @@ def test_a_body_cut_short_is_a_transport_failure(monkeypatch) -> None:
         def __enter__(self):
             return self
 
-        def __exit__(self, *_exc: Any) -> None:
+        def __exit__(self, *_exc: object) -> None:
             return None
 
         def read(self) -> bytes:
