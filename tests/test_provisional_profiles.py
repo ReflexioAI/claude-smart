@@ -96,3 +96,34 @@ def test_full_render_labels_the_provisional_preference() -> None:
     )
 
     assert f"{context_format.PROVISIONAL_LABEL}: Uses spaces." in markdown
+
+
+def test_a_correction_and_its_original_keep_separate_citation_ids(
+    session_dir,
+) -> None:
+    # Two searches in one session each rank one item first: the original,
+    # then its pending correction under the same profile_id. Each tag must
+    # still load its own text.
+    from claude_smart import state
+
+    original = _profile("p-same", "Uses tabs.", provisional=False)
+    correction = _profile("p-same", "Uses spaces.", provisional=True)
+    shown = {}
+    for profile in (original, correction):
+        _, entries = context_format.render_inline_with_registry(
+            project_id="project-a",
+            user_playbooks=[],
+            agent_playbooks=[],
+            profiles=[profile],
+            session_id="s1",
+        )
+        state.append_injected("s1", entries)
+        shown[entries[0]["content"]] = entries[0]["id"]
+
+    assert shown["Uses tabs."] != shown["Uses spaces."]
+    registry = state.read_injected("s1")
+    assert registry[shown["Uses tabs."]]["content"] == "Uses tabs."
+    assert "provisional" not in registry[shown["Uses tabs."]]
+    assert registry[shown["Uses spaces."]]["content"] == "Uses spaces."
+    # Citations still name the stored preference, not the proposal.
+    assert registry[shown["Uses spaces."]]["real_id"] == "p-same"

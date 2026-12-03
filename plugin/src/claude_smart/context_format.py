@@ -552,11 +552,16 @@ def _format_profiles(
             continue
         rank += 1
         real_id = _field(p, "profile_id")
-        item_id = cs_cite.rank_id("profile", rank, real_id)
+        provisional = is_provisional_profile(p)
+        # A pending correction is served under its original's profile_id, and
+        # one session can see both. Tag it from the proposal id so the two get
+        # different [cs:...] ids and neither replaces the other in the
+        # session registry; real_id stays the profile_id for citations.
+        tag_source = _provisional_proposal_id(p) if provisional else None
+        item_id = cs_cite.rank_id("profile", rank, tag_source or real_id)
         title = _title_from_content(content)
         dashboard_url = _dashboard_url("profile", real_id)
         rule_url = _rule_url(item_id, "profile", real_id)
-        provisional = is_provisional_profile(p)
         label = f"{PROVISIONAL_LABEL}: " if provisional else ""
         bullet = f"- [cs:{item_id}] {label}{content}"
         if rule_url:
@@ -593,6 +598,18 @@ def is_provisional_profile(profile: Any) -> bool:
         else None
     )
     return isinstance(marker, dict) and marker.get("status") == "provisional"
+
+
+def _provisional_proposal_id(profile: Any) -> str | None:
+    """The proposal id on a pending correction's marker, if it has one."""
+    features = _field(profile, "custom_features")
+    marker = (
+        features.get(PROVISIONAL_PROFILE_FEATURE)
+        if isinstance(features, dict)
+        else None
+    )
+    proposal_id = marker.get("proposal_id") if isinstance(marker, dict) else None
+    return proposal_id if isinstance(proposal_id, str) and proposal_id else None
 
 
 def _dashboard_url(kind: str, real_id: Any, source_kind: str | None = None) -> str:
