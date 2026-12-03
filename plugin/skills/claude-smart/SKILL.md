@@ -1,6 +1,6 @@
 ---
 name: claude-smart
-description: Codex-only — use when the user asks to run claude-smart commands in Codex, including claude-smart show, learn, restart, dashboard, clear-all, or slash-like requests such as /claude-smart:learn. In Claude Code the native plugin slash commands handle these; do not invoke this skill there.
+description: Codex-only — use when the user asks to run claude-smart commands in Codex, including claude-smart show, learn, tuner, restart, dashboard, clear-all, or slash-like requests such as /claude-smart:learn. In Claude Code the native plugin slash commands handle these; do not invoke this skill there.
 ---
 
 # claude-smart Commands In Codex
@@ -18,6 +18,7 @@ shell commands there.
 - Show learned state: `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh show`
 - Learn from the latest turn: `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh learn`
 - Learn with a note: `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh learn --note "<note>"`
+- Offline tuners (status, on, off, run now, review corrections): `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh tuner <action>`, where `<action>` is `status` (the default), `on`, `off`, `run [skills|preferences]`, `review [cursor]`, `confirm <id>`, or `reject <id>`
 - Restart backend/dashboard: `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh restart`
 - Clear all learned state: `bash ~/.claude-smart/guided-runtimes/guided-command.sh cli.sh clear-all --yes`
 
@@ -28,8 +29,12 @@ shell commands there.
 2. For `learn`, preserve any user-provided note exactly as the note text.
 3. For `clear-all`, require explicit confirmation before running it because it
    deletes all reflexio interactions, preferences, and skills.
-4. On a standalone install without the guided launcher, run the same script
+4. For `tuner on`, tell the user the tuners make model calls with their
+   learning provider (the command prints the limits). Confirm or reject a
+   correction only when the user names it; run `tuner review` first so they
+   can see it.
+5. On a standalone install without the guided launcher, run the same script
    from `~/.reflexio/plugin-root/scripts/` instead. If the selected runtime is
    unavailable, rerun `npx claude-smart install --host codex` and start a new
    Codex session.
-5. After running a command, summarize the important output concisely.
+6. After running a command, summarize the important output concisely.

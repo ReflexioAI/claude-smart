@@ -11,6 +11,8 @@ module operates an already prepared runtime; it never registers integrations.
   extraction now over the active session buffer.
 - ``load``: print the full text of a ``[cs:ID]`` item a hook injected as an
   index line. The model runs it through ``context_format.LOADER_COMMAND``.
+- ``tuner``: switch, run and review Reflexio's local offline tuners
+  (see ``claude_smart.tuner``).
 - ``restart``: stop and restart the reflexio backend + dashboard services
   (rebuilding the dashboard bundle) so local Reflexio checkout edits or
   ``plugin/dashboard/`` edits take effect without restarting Claude Code.
@@ -38,6 +40,7 @@ from claude_smart import (
     ids,
     publish,
     state,
+    tuner,
 )
 from claude_smart.reflexio_adapter import Adapter
 
@@ -203,7 +206,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         )
         return 1
     body = md or f"_No skills or preferences yet for project `{project_id}`._\n"
-    sys.stdout.write(body + _reflexio_show_footer())
+    sys.stdout.write(body + tuner.pending_review_note() + _reflexio_show_footer())
     return 0
 
 
@@ -1069,6 +1072,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Confirm the destructive clear without prompting",
     )
     cu.set_defaults(func=cmd_clear_user)
+
+    tn = sub.add_parser(
+        "tuner",
+        help=(
+            "Switch, run and review the local offline tuners: status, on, off, "
+            "run [skills|preferences], review, confirm <id>, reject <id>"
+        ),
+    )
+    tn.add_argument("words", nargs="*", help="Action and its argument")
+    tn.set_defaults(func=tuner.cmd_tuner)
 
     rs = sub.add_parser(
         "restart",

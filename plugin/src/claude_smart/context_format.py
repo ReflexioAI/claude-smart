@@ -40,6 +40,14 @@ _GUIDED_LOADER_COMMAND = (
 # Upper bound for a citation-marker link label shown in the footer.
 _MARKER_TITLE_MAX_CHARS = 60
 
+# ``custom_features`` key the local backend sets on a preference search result
+# that is a pending offline-tuner correction, served before the user reviews it.
+# Spelled once in Reflexio (``offline_tuner.profile.records``); importing it
+# here would load the server package on every hook, so a test holds the two
+# spellings equal.
+PROVISIONAL_PROFILE_FEATURE = "_profile_tuning"
+PROVISIONAL_LABEL = "Provisional (pending your review: /claude-smart:tuner review)"
+
 
 def _first_nonempty(*values: Any) -> str:
     """Return the first truthy string value, or an empty string."""
@@ -250,6 +258,8 @@ def render_loaded_item(entry: dict[str, Any]) -> str:
     kind = entry.get("kind")
     if kind == "profile":
         label = "preference"
+        if entry.get("provisional"):
+            label += f" — {PROVISIONAL_LABEL}"
     elif entry.get("source_kind") == "agent_playbook":
         label = "shared skill"
     else:
@@ -372,7 +382,7 @@ def _index_header(session_id: str) -> str:
 
 
 def _index_line(entry: dict[str, Any]) -> str:
-    line = f"- [cs:{entry['id']}] {index_label(entry)}"
+    line = f"- [cs:{entry['id']}] {_shown_label(entry)}"
     rule_url = str(entry.get("rule_url") or "")
     if rule_url:
         line += f" _(open: {rule_url})_"
@@ -380,7 +390,7 @@ def _index_line(entry: dict[str, Any]) -> str:
 
 
 def _compact_index_item(entry: dict[str, Any]) -> str:
-    label = index_label(entry)
+    label = _shown_label(entry)
     rule_url = str(entry.get("rule_url") or "")
     if rule_url:
         label += f" (open: {rule_url})"
@@ -398,6 +408,12 @@ def index_label(entry: dict[str, Any]) -> str:
     if not text:
         text = _one_line(str(entry.get("content") or "").strip().split("\n", 1)[0])
     return _cut_at_word(text, INDEX_LABEL_MAX_CHARS)
+
+
+def _shown_label(entry: dict[str, Any]) -> str:
+    """The index label as shown, flagged when it is a provisional correction."""
+    label = index_label(entry)
+    return f"{PROVISIONAL_LABEL}: {label}" if entry.get("provisional") else label
 
 
 def _marker_title(entry: dict[str, Any]) -> str:
@@ -540,22 +556,43 @@ def _format_profiles(
         title = _title_from_content(content)
         dashboard_url = _dashboard_url("profile", real_id)
         rule_url = _rule_url(item_id, "profile", real_id)
-        bullet = f"- [cs:{item_id}] {content}"
+        provisional = is_provisional_profile(p)
+        label = f"{PROVISIONAL_LABEL}: " if provisional else ""
+        bullet = f"- [cs:{item_id}] {label}{content}"
         if rule_url:
             bullet += f" _(open: {rule_url})_"
         lines.append(bullet)
-        entries.append(
-            {
-                "id": item_id,
-                "kind": "profile",
-                "title": title,
-                "content": content,
-                "real_id": str(real_id) if real_id is not None else None,
-                "dashboard_url": dashboard_url,
-                "rule_url": rule_url,
-            }
-        )
+        entry: dict[str, Any] = {
+            "id": item_id,
+            "kind": "profile",
+            "title": title,
+            "content": content,
+            "real_id": str(real_id) if real_id is not None else None,
+            "dashboard_url": dashboard_url,
+            "rule_url": rule_url,
+        }
+        if provisional:
+            entry["provisional"] = True
+        entries.append(entry)
     return lines, entries
+
+
+def is_provisional_profile(profile: Any) -> bool:
+    """Whether a preference search result is a pending tuner correction.
+
+    Args:
+        profile (Any): A ``UserProfile`` or its dict form.
+
+    Returns:
+        bool: True when its ``custom_features`` carry the provisional marker.
+    """
+    features = _field(profile, "custom_features")
+    marker = (
+        features.get(PROVISIONAL_PROFILE_FEATURE)
+        if isinstance(features, dict)
+        else None
+    )
+    return isinstance(marker, dict) and marker.get("status") == "provisional"
 
 
 def _dashboard_url(kind: str, real_id: Any, source_kind: str | None = None) -> str:
@@ -627,9 +664,21 @@ def _remote_reflexio_origin() -> str:
     parsed = urlparse(raw)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return ""
-    if (parsed.hostname or "").lower() in _LOCAL_REFLEXIO_HOSTS:
+    if is_local_reflexio_host(parsed.hostname):
         return ""
     return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+
+
+def is_local_reflexio_host(hostname: str | None) -> bool:
+    """Whether a Reflexio URL's host is this machine's loopback.
+
+    Args:
+        hostname (str | None): The URL's parsed hostname.
+
+    Returns:
+        bool: True for a loopback host name or address.
+    """
+    return (hostname or "").lower() in _LOCAL_REFLEXIO_HOSTS
 
 
 def _title_from_content(content: str, limit: int = 80) -> str:
