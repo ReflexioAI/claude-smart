@@ -3218,13 +3218,77 @@ async function fenceLegacyGuidedStarts(deadline) {
     writeGuidedRecord(receipt, legacyLauncherIdentity(backup));
 }
 
-// Shared locks belong to service scripts; the guide holds an exclusive one
-// from its last predecessor observation through the durable shutdown receipt.
-function guidedServiceCutover() {
-  let release;
+function serviceCutoverStateDirectories(bash) {
+  const canonical = realpathSync(CLAUDE_SMART_STATE_DIR);
+  const inherited = process.env.HOME;
+  if (!isWindows() || !inherited ||
+      windowsPathText(inherited) === windowsPathText(homedir())) return [canonical];
+  // The previous launcher may have used an MSYS home such as /c/Users/...
+  // Node must resolve it through the same shell before opening its locks.
+  const result = spawnSync(bash, ["--noprofile", "--norc", "-c",
+    'if [ -d "$HOME" ]; then cd "$HOME" && cygpath -aw "$(pwd -P)"; fi',
+  ], { env: runtimeEnv(), encoding: "utf8", windowsHide: true, timeout: PLUGIN_SERVICE_TIMEOUT_MS });
+  if (result.error || result.status !== 0)
+    throw result.error || new Error("Could not resolve inherited Git Bash service state");
+  const home = result.stdout.trim();
+  if (!home) return [canonical];
+  if (!isAbsolute(home)) throw new Error("Invalid inherited Git Bash home");
+  const previous = join(home, ".claude-smart");
+  mkdirSync(previous, { recursive: true, mode: 0o700 });
+  const resolved = realpathSync(previous);
+  if (windowsPathText(resolved) === windowsPathText(canonical)) return [canonical];
+  return [canonical, resolved].sort((a, b) => windowsPathText(a) < windowsPathText(b) ? -1 : 1);
+}
 
-  function tryAcquire(root) {
-    const path = join(realpathSync(GUIDED_RUNTIME_DIR), "service-cutover.lease");
+// A Bash child owns the PID records that earlier standalone scripts recognize.
+async function holdLegacyStartRecords(bash, states, deadline) {
+  const script = join(PACKAGE_ROOT, "plugin", "scripts", "service-cutover-records.sh");
+  while (Date.now() < deadline) {
+    const child = spawn(bash, [script, ...states], {
+      env: { ...runtimeEnv(), HOME: homedir() },
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    child.stdin.on("error", () => {});
+    const stopped = new Promise((resolve) => child.once("close", resolve));
+    let output = "";
+    const started = new Promise((resolve) => {
+      child.once("error", () => resolve("failed"));
+      child.stdout.setEncoding("utf8").on("data", (chunk) => {
+        output += chunk;
+        if (output.includes("\n")) resolve(output.trim() === "held" ? "held" : "failed");
+      });
+    });
+    let timer;
+    const outcome = await Promise.race([
+      started,
+      stopped,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), Math.max(0, deadline - Date.now()));
+      }),
+    ]);
+    clearTimeout(timer);
+    if (outcome === "held") return async () => {
+      child.stdin.end();
+      if (await stopped !== 0) throw new Error("Could not release the previous service startup records");
+    };
+    child.stdin.end();
+    if (outcome !== 75) {
+      child.kill();
+      child.stdout.destroy();
+      throw new Error("Could not establish ownership of the previous service startup records");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("An older service launcher is still starting. Wait for it to finish, then rerun setup.");
+}
+
+// Keep the account gate used by earlier guided launchers. Setup takes it
+// first, then both role leases, so standalone starts also drain before shutdown.
+function guidedServiceCutover() {
+  const releases = [];
+
+  function tryAcquire(root, path) {
     if (pathEntryExists(path) && !lstatSync(path).isFile())
       throw new Error("The guided service cutover lease is not a regular file");
     const scripts = join(PACKAGE_ROOT, "plugin", "scripts");
@@ -3278,19 +3342,43 @@ function guidedServiceCutover() {
 
   return {
     async hold(root) {
-      if (release) return;
+      if (releases.length) return;
       const deadline = Date.now() + PLUGIN_SERVICE_TIMEOUT_MS;
-      while (!(release = tryAcquire(root))) {
-        if (Date.now() >= deadline)
-          throw new Error("Guided services are still starting. Wait for those hooks to finish, then rerun setup.");
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      try {
+        const bash = resolveUsableBash();
+        if (!bash) throw new Error("Bash is required to coordinate the previous service startup");
+        const states = serviceCutoverStateDirectories(bash);
+        const paths = [
+          join(realpathSync(GUIDED_RUNTIME_DIR), "service-cutover.lease"),
+          ...states.flatMap((state) =>
+            [join(state, "backend.start.lease"), join(state, "dashboard.start.lease")]),
+        ];
+        for (const path of paths) {
+          let release;
+          while (!(release = tryAcquire(root, path))) {
+            if (Date.now() >= deadline)
+              throw new Error("Guided services are still starting. Wait for those hooks to finish, then rerun setup.");
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          releases.push(release);
+        }
+        await fenceLegacyGuidedStarts(deadline);
+        releases.push(await holdLegacyStartRecords(bash, states, deadline));
+      } catch (error) {
+        await this.release();
+        throw error;
       }
-      await fenceLegacyGuidedStarts(deadline);
     },
-    release() {
-      if (!release) return;
-      release();
-      release = undefined;
+    async release() {
+      let failure;
+      while (releases.length) {
+        try {
+          await releases.pop()();
+        } catch (error) {
+          failure ??= error;
+        }
+      }
+      if (failure) throw failure;
     },
   };
 }
@@ -3320,7 +3408,7 @@ async function resumeGuidedShutdown(serviceCutover, { retainBaseline = true, rep
             // leaves the existing recovery record usable.
             forcePluginRoot(pending.root);
             rmSync(GUIDED_PENDING_SHUTDOWN);
-            serviceCutover.release();
+            await serviceCutover.release();
             return retainBaseline ? { baseline: { root: pending.root, status: pending.status } } : {};
           }
           throw new Error(
@@ -3333,7 +3421,7 @@ async function resumeGuidedShutdown(serviceCutover, { retainBaseline = true, rep
       // Publish forward recovery before discarding the predecessor record.
       writeGuidedRecord(GUIDED_PENDING_STARTUP, pending.id);
       rmSync(GUIDED_PENDING_SHUTDOWN);
-      serviceCutover.release();
+      await serviceCutover.release();
       return recoverSelectedStartup(target);
     }
     if (current !== pending.root) {
@@ -3612,7 +3700,7 @@ async function runGuidedCommand(command, args) {
               "Shared services stopped; no integrations remain in this project/account or global OpenCode config.",
             ];
           }
-          serviceCutover.release();
+          await serviceCutover.release();
           // Removal stops only owned services. Repointing lets remaining integrations
           // serve their hooks again without selecting a different learning provider.
           process.stdout.write(
@@ -3646,9 +3734,9 @@ async function runGuidedCommand(command, args) {
         return (await refreshSelectedServices(root, setup)).summary;
       },
     })
-    .finally(() => {
+    .finally(async () => {
       try {
-        serviceCutover.release();
+        await serviceCutover.release();
       } finally {
         releasePackageInstallLock(GUIDE_INSTALL_LOCK);
       }

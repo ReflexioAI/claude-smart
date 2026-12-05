@@ -701,10 +701,15 @@ def test_detached_spawn_does_not_inherit_install_lock(
     import fcntl
 
     lock = tmp_path / "install.lock"
+    role = tmp_path / "backend.lock"
     launcher_pid = tmp_path / "launcher.pid"
     ready = tmp_path / "service.ready"
     log = tmp_path / "service.log"
-    acquire = "import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)"
+    acquire = (
+        "import fcntl; "
+        "fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB); "
+        "fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)"
+    )
     worker = (
         "import os, sys, time; from pathlib import Path; "
         "print('service output', flush=True); "
@@ -714,7 +719,7 @@ def test_detached_spawn_does_not_inherit_install_lock(
     script.write_text(
         "set -eu\n"
         f". {shlex.quote(str(LIB))}\n"
-        'exec 9<>"$1"\n'
+        'exec 8<>"$6" 9<>"$1"\n'
         f'"$2" -c {shlex.quote(acquire)}\n'
         f"CLAUDE_SMART_SPAWN_KEEP_OUTPUT={int(keep_output)} "
         f'claude_smart_spawn_detached "$2" -c {shlex.quote(worker)} "$3" >"$4" 2>&1\n'
@@ -731,6 +736,7 @@ def test_detached_spawn_does_not_inherit_install_lock(
                 str(ready),
                 str(log),
                 str(launcher_pid),
+                str(role),
             ],
             check=True,
             timeout=15,
@@ -739,8 +745,9 @@ def test_detached_spawn_does_not_inherit_install_lock(
         assert _wait_for_file_text(ready, f"ready {pid}") == f"ready {pid}"
         os.kill(pid, 0)
         assert log.read_text() == ("service output\n" if keep_output else "")
-        with lock.open("r+") as contender:
-            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for path in (lock, role):
+            with path.open("r+") as contender:
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
         if launcher_pid.exists():
             with suppress(ProcessLookupError):
@@ -5899,13 +5906,15 @@ def test_backend_respects_recorded_supervisor_lifetime(
             warming.wait(timeout=5)
 
 
-def test_service_lock_recovers_dead_stale_lock(tmp_path: Path) -> None:
+@pytest.mark.parametrize("previous_pid", [None, "", "999999"])
+def test_service_lock_recovers_abandoned_record_without_waiting(
+    tmp_path: Path, previous_pid: str | None
+) -> None:
     state_dir = tmp_path / ".claude-smart"
     lock_dir = state_dir / "backend.start.lock"
     lock_dir.mkdir(parents=True)
-    (lock_dir / "pid").write_text("999999\n")
-    old = time.time() - 120
-    os.utime(lock_dir, (old, old))
+    if previous_pid is not None:
+        (lock_dir / "pid").write_text(previous_pid + "\n" if previous_pid else "")
 
     env = _isolated_env(tmp_path)
     result = subprocess.run(
@@ -5915,20 +5924,24 @@ def test_service_lock_recovers_dead_stale_lock(tmp_path: Path) -> None:
             "--norc",
             "-c",
             (
-                f'. "{LIB}"; '
-                "CLAUDE_SMART_SERVICE_LOCK_STALE_SECONDS=60 "
-                'claude_smart_service_lock backend; cat "$HOME/.claude-smart/backend.start.lock/pid"'
+                '. "$1/scripts/_lib.sh"; '
+                'claude_smart_admit_service_start "$1" backend && '
+                'claude_smart_service_lock backend "$1" && '
+                'cat "$HOME/.claude-smart/backend.start.lock/pid"'
             ),
+            "service-lock",
+            str(LIB.parent.parent),
         ],
         env=env,
         text=True,
         capture_output=True,
         check=False,
-        timeout=10,
+        timeout=15,
     )
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, (result.stdout, result.stderr)
     assert result.stdout.strip().isdigit()
+    assert result.stdout.strip() != previous_pid
 
 
 def test_backend_service_does_not_kill_foreign_listener(tmp_path: Path) -> None:
@@ -9016,7 +9029,12 @@ def test_dashboard_resumes_startup_after_node_only_repair(tmp_path: Path) -> Non
     scripts = root / "scripts"
     scripts.mkdir(parents=True)
     (root / "dashboard").mkdir()
-    for name in ("_lib.sh", "dashboard-service.sh"):
+    for name in (
+        "_lib.sh",
+        "dashboard-service.sh",
+        "service-cutover-flock.py",
+        "service-start-compat.sh",
+    ):
         shutil.copy2(LIB.parent / name, scripts)
     private_node = tmp_path / ".claude-smart/node/current/bin"
     private_node.mkdir(parents=True)
@@ -9042,7 +9060,9 @@ def test_dashboard_resumes_startup_after_node_only_repair(tmp_path: Path) -> Non
         "date",
         "dirname",
         "env",
+        "ln",
         "mkdir",
+        "mktemp",
         "mv",
         "nohup",
         "ps",
@@ -10374,7 +10394,12 @@ def test_prepared_dashboard_repair_does_not_mutate_generation(tmp_path, entrypoi
     scripts.mkdir(parents=True)
     (root / "dashboard").mkdir()
     (root / "guide-prepared-runtime").write_text("runtime-AbCd12")
-    for name in ("_lib.sh", entrypoint):
+    for name in (
+        "_lib.sh",
+        "service-cutover-flock.py",
+        "service-start-compat.sh",
+        entrypoint,
+    ):
         shutil.copy2(LIB.with_name(name), scripts / name)
     env = _isolated_env(tmp_path)
     login_probe = _trace_login_shell(tmp_path, env)
