@@ -211,6 +211,9 @@ function runScript(script: string, args: string[], payload?: Record<string, unkn
         CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT,
       },
       stdio: ["pipe", "pipe", "pipe"],
+      // Without this, Windows opens a visible console window for bash.exe on
+      // every tool call (#348).
+      windowsHide: true,
     })
     let stdout = ""
     child.stdout.on("data", (chunk) => {
