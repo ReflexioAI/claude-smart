@@ -8,7 +8,8 @@
 // tests/ (test helpers never run on a user's machine). A launch counts as
 // hidden when one of its arguments is an object literal holding
 // `windowsHide: true`, directly or through a spread, or a name whose every
-// declaration in the file is such a literal.
+// declaration in the file is such a literal. Later properties override
+// earlier ones, and a spread the scan cannot resolve counts as unknown.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
@@ -94,22 +95,32 @@ function findUnhiddenLaunches(file, text) {
     }
     return undefined;
   };
-  const hides = (node, seen = new Set()) => {
+  // The effective windowsHide an expression supplies, with later properties
+  // overriding earlier ones: true, false (set otherwise, or unknowable), or
+  // null (a known object that does not set it).
+  const effective = (node, seen) => {
     node = unwrap(node);
     if (!node) return false;
     if (ts.isIdentifier(node)) {
       const initializers = declarations.get(node.text);
       if (!initializers || seen.has(node.text)) return false;
-      seen.add(node.text);
-      return initializers.every((initializer) => hides(initializer, seen));
+      const inner = new Set(seen).add(node.text);
+      const values = new Set(initializers.map((initializer) => effective(initializer, inner)));
+      return values.size === 1 ? [...values][0] : false;
     }
     if (!ts.isObjectLiteralExpression(node)) return false;
-    return node.properties.some((property) =>
-      (ts.isPropertyAssignment(property)
-        && property.name.getText(source) === "windowsHide"
-        && property.initializer.kind === ts.SyntaxKind.TrueKeyword)
-      || (ts.isSpreadAssignment(property) && hides(property.expression, seen)));
+    let value = null;
+    for (const property of node.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        const spread = effective(property.expression, seen);
+        if (spread !== null) value = spread;
+      } else if (property.name?.getText(source) === "windowsHide") {
+        value = ts.isPropertyAssignment(property) && property.initializer.kind === ts.SyntaxKind.TrueKeyword;
+      }
+    }
+    return value;
   };
+  const hides = (node) => effective(node, new Set()) === true;
 
   const missing = [];
   for (const call of calls) {
@@ -152,6 +163,8 @@ test("the detector flags each launch shape that lacks windowsHide", () => {
     "e.js": 'require("node:child_process").exec("x");\n',
     "f.js": 'const { spawn } = require("child_process");\nconst o = { cwd: "." };\nspawn("x", [], { ...o });\n',
     "g.mjs": 'const { fork } = await import("node:child_process");\nfork("x.js");\n',
+    "h.js": 'const { spawn } = require("child_process");\nconst o = { windowsHide: true };\nspawn("x", [], { ...o, windowsHide: false });\n',
+    "i.js": 'const { spawn } = require("child_process");\nspawn("x", [], { windowsHide: true, ...extra });\n',
   };
   for (const [file, text] of Object.entries(cases)) {
     assert.equal(findUnhiddenLaunches(file, text).missing.length, 1, file);
