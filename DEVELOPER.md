@@ -601,7 +601,15 @@ User installs run `npm ci --omit=dev` before `npm run build`, so everything
 `typescript`, `@types/react` and `@types/node` (with `tsconfig.json` present,
 `next build` would otherwise install a missing one over the network).
 `devDependencies` hold developer-only tools (`eslint`, `eslint-config-next`,
-`@types/react-dom`). The shadcn CLI is not a dependency: `app/shadcn.css` is a
+`@types/react-dom`, `@typescript/native`).
+
+TypeScript 7 ships no compiler API, and `eslint-config-next` (through
+typescript-eslint) still needs one, so the dashboard follows the TypeScript 7.0
+release's side-by-side setup: `typescript` is an alias of
+`@typescript/typescript6` (the API for ESLint, and the `tsc6` that `next build`
+runs), and `@typescript/native` is TypeScript 7, whose `tsc` runs in
+`npm run typecheck`. Drop the alias once typescript-eslint supports
+TypeScript 7. The shadcn CLI is not a dependency: `app/shadcn.css` is a
 copy of the `shadcn/tailwind.css` export; its header names the source version.
 
 The `postcss` override in `package.json` pins the PostCSS that Next.js uses
