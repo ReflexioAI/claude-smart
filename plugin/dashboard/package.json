@@ -17,7 +17,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.72.0",
-    "next": "16.4.6",
+    "next": "16.5.2",
     "next-themes": "^0.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -29,10 +29,10 @@
   "devDependencies": {
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.4.6"
+    "eslint-config-next": "16.5.2"
   },
   "overrides": {
-    "postcss": "8.5.23"
+    "postcss": "8.5.35"
   },
   "engines": {
     "node": ">=20.9.0"
