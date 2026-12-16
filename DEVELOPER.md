@@ -1139,10 +1139,9 @@ Dashboard status in a prepared runtime uses its private Node executable to
 check the ownership header on loopback. The same check recognizes a running
 dashboard even when the host omits `curl` from PATH.
 
-`npm run build` first runs `scripts/prepare-tailwind-sources.cjs`. It prepends
-`!**` to the dashboard's own `.gitignore` so ancestor dotfiles repositories do
-not hide its source files from Tailwind, and retains local exclusions. npm omits
-`.gitignore` from package payloads, so this step also creates one for installs.
+Tailwind 4.3.3 and later find the dashboard's sources even when an ancestor
+dotfiles repository ignores them (4.3.0 and earlier did not), so the dashboard
+requires that floor rather than rewriting its own `.gitignore` before a build.
 The CSS regression test compiles the actual app inside an ignored home repo.
 
 ### Legacy runtime configuration
