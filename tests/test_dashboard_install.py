@@ -141,7 +141,7 @@ def test_packaged_dashboard_generates_utilities_inside_ignored_home_repo(
     (tmp_path / ".gitignore").write_text(ignore_rule + "\n")
     dashboard = tmp_path / ".claude-smart" / "dashboard"
     dashboard.mkdir(parents=True)
-    for name in ("app", "components", "lib", "scripts", "package.json"):
+    for name in ("app", "components", "lib", "package.json"):
         source = DASHBOARD_ROOT / name
         if source.is_dir():
             shutil.copytree(source, dashboard / name)
@@ -149,23 +149,25 @@ def test_packaged_dashboard_generates_utilities_inside_ignored_home_repo(
             shutil.copy2(source, dashboard / name)
     # npm drops .gitignore from its payload. Start without one, as users do.
     (dashboard / "node_modules").symlink_to(dashboard_modules, target_is_directory=True)
+    # The fixture must really hide the dashboard from Git; otherwise the
+    # compile below proves nothing about ignored home repositories.
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", str(dashboard / "app" / "globals.css")],
+        cwd=tmp_path,
+        check=False,
+    )
+    assert ignored.returncode == 0
     script = r"""
 const fs = require('node:fs');
 const postcss = require('postcss');
 const tailwind = require('@tailwindcss/postcss');
 const from = require('node:path').resolve('app/globals.css');
-async function compile() {
-  return (await postcss([tailwind({base: process.cwd()})]).process(
+(async () => {
+  const css = (await postcss([tailwind({base: process.cwd()})]).process(
     fs.readFileSync(from, 'utf8'), {from}
   )).css;
-}
-(async () => {
-  const before = await compile();
-  require('./scripts/prepare-tailwind-sources.cjs');
-  const after = await compile();
   for (const selector of ['.flex {', '.grid {', '.p-4 {']) {
-    if (process.env.EXPECT_IGNORED === '1' && before.includes(selector)) throw Error('fixture did not reproduce ignored sources');
-    if (!after.includes(selector)) throw Error('missing utility: ' + selector);
+    if (!css.includes(selector)) throw Error('missing utility: ' + selector);
   }
 })().catch(error => { console.error(error); process.exit(1); });
 """
@@ -173,7 +175,6 @@ async function compile() {
         ["node", "-e", script],
         cwd=dashboard,
         text=True,
-        env={**os.environ, "EXPECT_IGNORED": "1" if ignore_rule == "*" else "0"},
         capture_output=True,
         check=False,
         timeout=30,
