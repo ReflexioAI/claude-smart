@@ -38,8 +38,20 @@ class _OsAs:
         return getattr(os, attribute)
 
 
+@pytest.fixture(autouse=True)
+def posix(monkeypatch):
+    """Pin the launcher rules to POSIX unless a test asks for ``windows``.
+
+    The SDK executable binding written by ``configure_opencode_launcher`` is
+    registered so teardown removes it; the SDK fingerprints that variable.
+    """
+    monkeypatch.setattr(native_selection, "os", _OsAs("posix"))
+    monkeypatch.setenv(EXECUTABLE_ENV, "")
+    monkeypatch.delenv(EXECUTABLE_ENV)
+
+
 @pytest.fixture
-def windows(monkeypatch):
+def windows(monkeypatch, posix):
     monkeypatch.setattr(native_selection, "os", _OsAs("nt"))
 
 
@@ -155,27 +167,24 @@ def test_windows_plain_batch_launcher_is_accepted(monkeypatch, windows):
 
 
 def test_adopted_opencode_launcher_requires_an_absolute_unchanged_executable(
-    plugin, monkeypatch
+    plugin, tmp_path, monkeypatch
 ):
+    selection, real, other = (
+        str(tmp_path / name / "opencode") for name in ("bin", "real", "other")
+    )
     with pytest.raises(LearningSelectionError, match="absolute OpenCode"):
         native_selection.record_adopted_opencode_launcher("opencode")
     monkeypatch.setattr(
-        opencode_executable,
-        "resolve_executable",
-        _resolver({"/opt/opencode": "/opt/real/opencode"}),
+        opencode_executable, "resolve_executable", _resolver({selection: real})
     )
     with pytest.raises(LearningSelectionError, match="launcher changed"):
-        native_selection.record_adopted_opencode_launcher(
-            "/opt/opencode", "/opt/other/opencode"
-        )
+        native_selection.record_adopted_opencode_launcher(selection, other)
     assert not (plugin / "guide-native-launcher").exists()
-    native_selection.record_adopted_opencode_launcher(
-        "/opt/opencode", "/opt/real/opencode"
-    )
+    native_selection.record_adopted_opencode_launcher(selection, real)
     assert json.loads((plugin / "guide-native-launcher").read_text()) == {
         "host": "opencode",
-        "selection": "/opt/opencode",
-        "executable": "/opt/real/opencode",
+        "selection": selection,
+        "executable": real,
     }
 
 
@@ -219,16 +228,15 @@ def test_unreadable_opencode_binding_requires_setup(plugin, monkeypatch, receipt
     assert EXECUTABLE_ENV not in os.environ
 
 
-def test_unselected_opencode_uses_the_default_executable(plugin, monkeypatch):
+def test_unselected_opencode_uses_the_default_executable(plugin, tmp_path, monkeypatch):
+    executable = str(tmp_path / "bin" / "opencode")
     monkeypatch.delenv("CLAUDE_SMART_CLI_PATH", raising=False)
     monkeypatch.setattr(
-        opencode_executable,
-        "resolve_executable",
-        _resolver({"opencode": "/usr/local/bin/opencode"}),
+        opencode_executable, "resolve_executable", _resolver({"opencode": executable})
     )
     native_selection.configure_opencode_launcher(plugin)
-    assert os.environ[EXECUTABLE_ENV] == "/usr/local/bin/opencode"
-    assert os.environ["CLAUDE_SMART_CLI_PATH"] == "/usr/local/bin/opencode"
+    assert os.environ[EXECUTABLE_ENV] == executable
+    assert os.environ["CLAUDE_SMART_CLI_PATH"] == executable
 
 
 def test_windows_batch_opencode_runs_through_the_bundled_adapter(
@@ -300,6 +308,7 @@ def saved(tmp_path, monkeypatch):
     path = tmp_path / "reflexio-settings"
     monkeypatch.setenv("REFLEXIO_ENV_FILE", str(path))
     monkeypatch.delenv("REFLEXIO_NATIVE_CLI_MODEL", raising=False)
+    monkeypatch.delenv("CLAUDE_SMART_OPENCODE_VARIANT", raising=False)
     monkeypatch.setattr(native_selection, "_has_saved_sonnet_pin", lambda: False)
 
     def write(*lines: str) -> None:
