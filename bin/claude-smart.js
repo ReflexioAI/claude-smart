@@ -191,6 +191,7 @@ function runClaude(args, { spinnerLabel } = {}) {
     const child = spawn("claude", args, {
       stdio: useSpinner ? [stdin, "pipe", "pipe"] : [stdin, "inherit", "inherit"],
       detached: group,
+      windowsHide: true,
     });
     trackChild(child, group);
 
@@ -256,7 +257,7 @@ function hasClaudeCli() {
 function hasCli(name) {
   const probe = process.platform === "win32" ? `where ${name}` : `command -v ${name}`;
   try {
-    execSync(probe, { stdio: "ignore" });
+    execSync(probe, { stdio: "ignore", windowsHide: true });
     return true;
   } catch {
     return false;
@@ -282,6 +283,7 @@ function runCodex(args) {
     const child = spawn("codex", args, {
       stdio: [group ? "ignore" : "inherit", "inherit", "inherit"],
       detached: group,
+      windowsHide: true,
     });
     trackChild(child, group);
     let timedOut = false;
@@ -3201,7 +3203,7 @@ async function fenceLegacyGuidedStarts(deadline) {
     for (const { backup } of pending) {
       for (;;) {
         const result = spawnSync(lsof, ["-nP", "-t", backup], {
-          encoding: "utf8", timeout: PLUGIN_SERVICE_TIMEOUT_MS, env: runtimeEnv(),
+          encoding: "utf8", timeout: PLUGIN_SERVICE_TIMEOUT_MS, env: runtimeEnv(), windowsHide: true,
         });
         const owners = result.stdout?.trim();
         const finished = result.status === 1 && owners === "";
@@ -4675,6 +4677,7 @@ async function preparePluginDashboard(pluginRoot, nodeRuntime, env, settings) {
     const cache = existsSync(helper) ? require(helper) : null;
     const nodeVersion = spawnSync(nodeRuntime.node, ["--version"], {
       encoding: "utf8",
+      windowsHide: true,
     }).stdout?.trim();
     if (nodeVersion && cache?.reusable(dashboardDir, nodeVersion)) {
       process.stdout.write("Dashboard build inputs unchanged; reusing prepared build.\n");
@@ -5125,6 +5128,7 @@ function createCodexAppServerClient(child) {
 async function listCodexPluginHooks(cwd) {
   const child = spawn("codex", ["app-server", "--listen", "stdio://"], {
     stdio: ["pipe", "pipe", "ignore"],
+    windowsHide: true,
   });
   const client = createCodexAppServerClient(child);
   try {
