@@ -214,7 +214,7 @@ def fake_guide(
     package = _fake_claude_code_package(
         tmp_path,
         "#!/bin/sh\n"
-        + "uv sync --locked --python 3.12 --quiet || exit $?\n"
+        + "uv sync --locked --python '>=3.12.4,<3.13' --quiet || exit $?\n"
         + '"$PWD/.venv/bin/python" -I -m claude_smart.env_config bootstrap-repair >/dev/null || exit $?\n'
         + 'printf \'{"continue":true,"suppressOutput":true}\\n\'\n',
     )
