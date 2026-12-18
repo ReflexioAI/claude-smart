@@ -186,25 +186,25 @@ def _write_bootstrap_uv(path: Path, *, mode: str) -> None:
         f'  exec {shlex.quote(sys.executable)} -I -c {shlex.quote(private_venv_program)} "$python_root" {shlex.quote(str(lock_root))}\n'
         "fi\n"
         'case "$*" in\n'
-        '  "sync --locked --python 3.12 --quiet")\n'
+        '  "sync --locked --python >=3.12.4,<3.13 --quiet")\n'
         '    if [ "$mode" = "fresh" ]; then create_python; exit 0; fi\n'
         "    exit 1\n"
         "    ;;\n"
-        '  "lock --check --python 3.12")\n'
+        '  "lock --check --python >=3.12.4,<3.13")\n'
         '    if [ "$mode" = "stale" ]; then exit 1; fi\n'
         "    exit 0\n"
         "    ;;\n"
-        '  "lock --python 3.12")\n'
+        '  "lock --python >=3.12.4,<3.13")\n'
         '    if [ "$mode" = "stale" ]; then printf "fresh\\n" > "$PWD/uv.lock"; exit 0; fi\n'
         '    printf "unexpected lock refresh\\n" >&2\n'
         "    exit 22\n"
         "    ;;\n"
-        '  "sync --python 3.12 --quiet")\n'
+        '  "sync --python >=3.12.4,<3.13 --quiet")\n'
         '    if [ "$mode" = "stale" ]; then create_python; exit 0; fi\n'
         '    printf "unexpected unlocked sync\\n" >&2\n'
         "    exit 23\n"
         "    ;;\n"
-        '  "sync --locked --python 3.12")\n'
+        '  "sync --locked --python >=3.12.4,<3.13")\n'
         '    if [ "$mode" = "non_lock_failure" ]; then exit 1; fi\n'
         "    create_python\n"
         "    exit 0\n"
@@ -4261,7 +4261,7 @@ def test_smart_install_installs_vendored_reflexio(tmp_path: Path) -> None:
     assert (tmp_path / ".claude-smart" / "install-complete").exists()
     assert "installing bundled Reflexio source" in result.stderr
     uv_log = (tmp_path / "uv.log").read_text()
-    assert "sync --locked --python 3.12 --quiet" in uv_log
+    assert "sync --locked --python >=3.12.4,<3.13 --quiet" in uv_log
     assert f"pip install --project {plugin_root}" in uv_log
     assert f"--reinstall --no-deps {vendor}" in uv_log
     assert f"pip check --python {plugin_root}/.venv/bin/python" in uv_log
@@ -4624,10 +4624,10 @@ def test_smart_install_refreshes_stale_lock_before_retrying_sync(
     assert (tmp_path / ".claude-smart" / "install-complete").exists()
     assert (plugin_root / "uv.lock").read_text() == "fresh\n"
     assert (tmp_path / "uv.log").read_text().splitlines()[:4] == [
-        "uv sync --locked --python 3.12 --quiet",
-        "uv lock --check --python 3.12",
-        "uv lock --python 3.12",
-        "uv sync --python 3.12 --quiet",
+        "uv sync --locked --python >=3.12.4,<3.13 --quiet",
+        "uv lock --check --python >=3.12.4,<3.13",
+        "uv lock --python >=3.12.4,<3.13",
+        "uv sync --python >=3.12.4,<3.13 --quiet",
     ]
 
 
@@ -4674,7 +4674,7 @@ def test_smart_install_locked_sync_success_does_not_refresh_lock(
     assert os.fsencode(native_tools) in stored_paths
     assert not login_probe.exists()
     assert (tmp_path / "uv.log").read_text().splitlines()[:1] == [
-        "uv sync --locked --python 3.12 --quiet",
+        "uv sync --locked --python >=3.12.4,<3.13 --quiet",
     ]
 
 
@@ -4737,7 +4737,7 @@ def test_smart_install_rerun_preserves_existing_host(tmp_path: Path) -> None:
         "CLAUDE_SMART_HOST=opencode"
     ]
     assert (tmp_path / "uv.log").read_text().count(
-        "sync --locked --python 3.12 --quiet"
+        "sync --locked --python >=3.12.4,<3.13 --quiet"
     ) == 1
 
 
@@ -4820,11 +4820,11 @@ def test_smart_install_non_lock_sync_failure_stays_strict(tmp_path: Path) -> Non
     assert (plugin_root / "uv.lock").read_text() == "locked\n"
     uv_lines = (tmp_path / "uv.log").read_text().splitlines()
     assert uv_lines[:2] == [
-        "uv sync --locked --python 3.12 --quiet",
-        "uv lock --check --python 3.12",
+        "uv sync --locked --python >=3.12.4,<3.13 --quiet",
+        "uv lock --check --python >=3.12.4,<3.13",
     ]
-    assert "uv lock --python 3.12" not in uv_lines
-    assert "uv sync --python 3.12 --quiet" not in uv_lines
+    assert "uv lock --python >=3.12.4,<3.13" not in uv_lines
+    assert "uv sync --python >=3.12.4,<3.13 --quiet" not in uv_lines
 
 
 @pytest.mark.parametrize(
@@ -4912,7 +4912,7 @@ def test_smart_install_redirects_reflexio_stray_copies_to_stable_root(
     assert not (session_root / ".venv").exists()
     assert (stable_root / ".venv" / "bin" / "python").exists()
     uv_log = (tmp_path / "uv.log").read_text()
-    assert f"{stable_root}|sync --locked --python 3.12 --quiet" in uv_log
+    assert f"{stable_root}|sync --locked --python >=3.12.4,<3.13 --quiet" in uv_log
     assert str(session_root) not in uv_log
 
 
@@ -7848,7 +7848,7 @@ def test_codex_fresh_tarball_install_prepares_cache_and_trusts_hooks(
     assert '[plugins."claude-smart@reflexioai"]' in codex_config
     assert '[hooks.state."claude-smart@reflexioai:SessionStart:0"]' in codex_config
     assert 'trusted_hash = "hash-session-start"' in codex_config
-    assert "uv sync --locked --python 3.12 --quiet" in (home / "uv.log").read_text()
+    assert "uv sync --locked --python >=3.12.4,<3.13 --quiet" in (home / "uv.log").read_text()
     codex_log = (home / "codex.log").read_text()
     assert "codex plugin marketplace add" in codex_log
     assert "codex features enable hooks" in codex_log
@@ -8039,7 +8039,7 @@ def test_opencode_fresh_tarball_install_uses_local_file_plugin(
         tmp_path=tmp_path,
     )
     assert not (home / ".claude-smart" / "install-failed").exists()
-    assert "uv sync --locked --python 3.12 --quiet" in (home / "uv.log").read_text()
+    assert "uv sync --locked --python >=3.12.4,<3.13 --quiet" in (home / "uv.log").read_text()
 
 
 def test_opencode_tarball_install_conflict_fails_loudly(
@@ -8318,7 +8318,7 @@ def test_node_installer_bootstraps_runtime_with_private_node_and_uv(
 
     assert result.returncode == 0, result.stderr
     assert "done" in result.stdout
-    assert "uv sync --locked --python 3.12 --quiet" in (home / "uv.log").read_text()
+    assert "uv sync --locked --python >=3.12.4,<3.13 --quiet" in (home / "uv.log").read_text()
     npm_log = (home / "npm.log").read_text()
     assert "npm ci --omit=dev" in npm_log
     assert "npm run build" in npm_log
@@ -8355,10 +8355,10 @@ def test_node_installer_refreshes_stale_lock_before_retrying_sync(
     assert "done" in result.stdout
     assert (plugin_root / "uv.lock").read_text() == "fresh\n"
     assert (home / "uv.log").read_text().splitlines()[:4] == [
-        "uv sync --locked --python 3.12 --quiet",
-        "uv lock --check --python 3.12",
-        "uv lock --python 3.12",
-        "uv sync --python 3.12 --quiet",
+        "uv sync --locked --python >=3.12.4,<3.13 --quiet",
+        "uv lock --check --python >=3.12.4,<3.13",
+        "uv lock --python >=3.12.4,<3.13",
+        "uv sync --python >=3.12.4,<3.13 --quiet",
     ]
 
 
@@ -8372,7 +8372,7 @@ def test_node_installer_locked_sync_success_does_not_refresh_lock(
     assert "done" in result.stdout
     assert (plugin_root / "uv.lock").read_text() == "locked\n"
     assert (home / "uv.log").read_text().splitlines()[:1] == [
-        "uv sync --locked --python 3.12 --quiet",
+        "uv sync --locked --python >=3.12.4,<3.13 --quiet",
     ]
 
 
@@ -8562,9 +8562,9 @@ def test_node_installer_non_lock_sync_failure_stays_strict(tmp_path: Path) -> No
     assert "plugin/uv.lock is out of sync" not in result.stderr
     assert (plugin_root / "uv.lock").read_text() == "locked\n"
     assert (home / "uv.log").read_text().splitlines()[:3] == [
-        "uv sync --locked --python 3.12 --quiet",
-        "uv lock --check --python 3.12",
-        "uv sync --locked --python 3.12",
+        "uv sync --locked --python >=3.12.4,<3.13 --quiet",
+        "uv lock --check --python >=3.12.4,<3.13",
+        "uv sync --locked --python >=3.12.4,<3.13",
     ]
 
 

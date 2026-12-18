@@ -1,5 +1,10 @@
 # Shared helpers for claude-smart plugin scripts. Source, do not execute.
 
+# uv interpreter request for the plugin venv; matches plugin/pyproject.toml
+# requires-python. A bare 3.12 lets uv pick an older system 3.12 (Ubuntu 24.04
+# ships 3.12.3) and fail the project requirement instead of downloading one.
+CLAUDE_SMART_PYTHON_REQUEST='>=3.12.4,<3.13'
+
 # Setup records directories for the service utilities it resolved. Append
 # them so a host's own working utilities keep their original precedence.
 claude_smart_append_service_paths() {
@@ -540,7 +545,7 @@ claude_smart_install_fingerprint() {
   # that would otherwise let install_complete return true against a venv
   # built against a now-deleted interpreter.
   if command -v uv >/dev/null 2>&1; then
-    printf 'python=%s\n' "$(uv python find 3.12 2>/dev/null || echo missing)"
+    printf 'python=%s\n' "$(uv python find "$CLAUDE_SMART_PYTHON_REQUEST" 2>/dev/null || echo missing)"
   else
     printf 'python=no-uv\n'
   fi
