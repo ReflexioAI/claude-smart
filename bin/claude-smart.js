@@ -72,6 +72,10 @@ const LEGACY_REFLEXIO_ENV_PATH = join(homedir(), ".reflexio", ".env");
 const CLAUDE_SMART_ENV_PATH = join(homedir(), ".claude-smart", ".env");
 const MANAGED_REFLEXIO_URL = "https://www.reflexio.ai/";
 const CLAUDE_SMART_READ_ONLY_ENV = "CLAUDE_SMART_READ_ONLY";
+// Matches plugin/pyproject.toml requires-python. A bare "3.12" request lets uv
+// pick an older system 3.12 (Ubuntu 24.04 ships 3.12.3) and then fail the
+// project requirement instead of downloading a compatible interpreter.
+const PLUGIN_PYTHON_REQUEST = ">=3.12.4,<3.13";
 const CLAUDE_SMART_USE_LOCAL_CLI_ENV = "CLAUDE_SMART_USE_LOCAL_CLI";
 // Confirmation-only detection of ambiguous historical settings.
 const LEGACY_HOST_ENV = "CLAUDE_SMART_HOST";
@@ -4616,19 +4620,19 @@ function verifyVendoredReflexioRequirements(pluginRoot, uv, pythonPath, env) {
 }
 
 async function syncPluginPythonEnv(pluginRoot, uv, env) {
-  let code = await runChecked(uv, ["sync", "--locked", "--python", "3.12", "--quiet"], {
+  let code = await runChecked(uv, ["sync", "--locked", "--python", PLUGIN_PYTHON_REQUEST, "--quiet"], {
     cwd: pluginRoot,
     env,
   });
   if (code === 0) return;
 
   const lockIsFresh =
-    runSilentStatus(uv, ["lock", "--check", "--python", "3.12"], { cwd: pluginRoot, env }) === 0;
+    runSilentStatus(uv, ["lock", "--check", "--python", PLUGIN_PYTHON_REQUEST], { cwd: pluginRoot, env }) === 0;
   if (lockIsFresh) {
     process.stderr.write(
       `warning: quiet uv sync failed in ${pluginRoot}; retrying with full output.\n`,
     );
-    code = await runChecked(uv, ["sync", "--locked", "--python", "3.12"], { cwd: pluginRoot, env });
+    code = await runChecked(uv, ["sync", "--locked", "--python", PLUGIN_PYTHON_REQUEST], { cwd: pluginRoot, env });
     if (code !== 0) throw new Error(`uv sync failed in ${pluginRoot}`);
     return;
   }
@@ -4636,14 +4640,14 @@ async function syncPluginPythonEnv(pluginRoot, uv, env) {
   process.stderr.write(
     "warning: plugin/uv.lock is out of sync; refreshing local lockfile and retrying uv sync.\n",
   );
-  code = await runChecked(uv, ["lock", "--python", "3.12"], { cwd: pluginRoot, env });
+  code = await runChecked(uv, ["lock", "--python", PLUGIN_PYTHON_REQUEST], { cwd: pluginRoot, env });
   if (code !== 0) throw new Error(`uv lock failed in ${pluginRoot}`);
-  code = await runChecked(uv, ["sync", "--python", "3.12", "--quiet"], { cwd: pluginRoot, env });
+  code = await runChecked(uv, ["sync", "--python", PLUGIN_PYTHON_REQUEST, "--quiet"], { cwd: pluginRoot, env });
   if (code !== 0) {
     process.stderr.write(
       `warning: quiet uv sync failed in ${pluginRoot} after refreshing plugin/uv.lock; retrying with full output.\n`,
     );
-    code = await runChecked(uv, ["sync", "--python", "3.12"], { cwd: pluginRoot, env });
+    code = await runChecked(uv, ["sync", "--python", PLUGIN_PYTHON_REQUEST], { cwd: pluginRoot, env });
   }
   if (code !== 0) throw new Error(`uv sync failed in ${pluginRoot}`);
 }

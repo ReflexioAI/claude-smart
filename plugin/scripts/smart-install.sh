@@ -689,13 +689,13 @@ if [ -d "$PLUGIN_ROOT/.venv" ] && [ -z "${venv_freshly_linked:-}" ]; then
   fi
 fi
 echo "[claude-smart] running uv sync..." >&2
-if ! uv sync --locked --python 3.12 --quiet >&2; then
-  if uv lock --check --python 3.12 >/dev/null 2>&1; then
-    write_failure "uv sync failed in $PLUGIN_ROOT — run 'uv sync --locked --python 3.12' there to diagnose"
+if ! uv sync --locked --python "$CLAUDE_SMART_PYTHON_REQUEST" --quiet >&2; then
+  if uv lock --check --python "$CLAUDE_SMART_PYTHON_REQUEST" >/dev/null 2>&1; then
+    write_failure "uv sync failed in $PLUGIN_ROOT — run \"uv sync --locked --python '$CLAUDE_SMART_PYTHON_REQUEST'\" there to diagnose"
   fi
   echo "[claude-smart] plugin/uv.lock is out of sync; refreshing local lockfile and retrying uv sync" >&2
-  if ! uv lock --python 3.12 >&2 || ! uv sync --python 3.12 --quiet >&2; then
-    write_failure "uv sync failed in $PLUGIN_ROOT after refreshing plugin/uv.lock — run 'uv lock --python 3.12 && uv sync --python 3.12' there to diagnose"
+  if ! uv lock --python "$CLAUDE_SMART_PYTHON_REQUEST" >&2 || ! uv sync --python "$CLAUDE_SMART_PYTHON_REQUEST" --quiet >&2; then
+    write_failure "uv sync failed in $PLUGIN_ROOT after refreshing plugin/uv.lock — run \"uv lock --python '$CLAUDE_SMART_PYTHON_REQUEST' && uv sync --python '$CLAUDE_SMART_PYTHON_REQUEST'\" there to diagnose"
   fi
 fi
 # Defend against a stale lockfile silently dropping the project install.
