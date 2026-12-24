@@ -601,8 +601,25 @@ User installs run `npm ci --omit=dev` before `npm run build`, so everything
 `typescript`, `@types/react` and `@types/node` (with `tsconfig.json` present,
 `next build` would otherwise install a missing one over the network).
 `devDependencies` hold developer-only tools (`eslint`, `eslint-config-next`,
-`@types/react-dom`). The shadcn CLI is not a dependency: `app/shadcn.css` is a
-copy of the `shadcn/tailwind.css` export; its header names the source version.
+`@types/react-dom`, `typescript7`). The shadcn CLI is not a
+dependency: `app/shadcn.css` is a copy of the `shadcn/tailwind.css` export; its
+header names the source version.
+
+TypeScript 7 ships no compiler API, and `eslint-config-next` (through
+typescript-eslint) still needs one, so the dashboard follows the TypeScript 7.0
+release's side-by-side setup: `typescript` is an alias of
+`@typescript/typescript6` (the API for ESLint, and the `tsc6` that `next build`
+runs), and `typescript7` is TypeScript 7, which `npm run typecheck` runs. The
+TypeScript 7 alias is not named `@typescript/native`: typescript-eslint declares
+an optional peer under that name for TypeScript 7.1, and npm 10 (Node 20/22)
+then rejects the lockfile in `npm ci`. Drop both aliases once typescript-eslint
+supports TypeScript 7.
+
+`npm run lint` uses ESLint 10, which needs Node.js `^20.19.0 || ^22.13.0 ||
+>=24` (the dashboard itself still builds and runs on `>=20.9.0`). The React,
+import and jsx-a11y plugins that `eslint-config-next` 16.4 pulls in do not yet
+list ESLint 10 in their peer ranges, so npm prints `ERESOLVE overriding peer
+dependency` warnings; their rules load and report under ESLint 10.
 
 The `postcss` override in `package.json` pins the PostCSS that Next.js uses
 internally (Next.js declares an exact older internal PostCSS). It was added by
