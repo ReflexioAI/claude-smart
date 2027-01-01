@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -3888,3 +3889,122 @@ def test_retained_opencode_session_starts_selected_services(tmp_path: Path) -> N
     for service in ("backend", "dashboard"):
         assert (account / f"{service}-runtime").read_text().strip() == str(selected)
         assert not (caller / f"{service}-runtime").exists()
+
+
+@pytest.mark.parametrize("from_launcher", [True, False])
+def test_opencode_server_ignores_only_its_own_extractor_directory(
+    tmp_path: Path, from_launcher: bool
+) -> None:
+    """`opencode run` joins the shared OpenCode 2 service, so the extractor's
+    CLAUDE_SMART_INTERNAL never reaches the plugin. Its working directory does."""
+    if shutil_which_node() is None:
+        pytest.skip("node is not installed")
+    (tmp_path / ".opencode").mkdir()
+    (tmp_path / ".opencode" / "opencode.json").write_text(
+        json.dumps({"agent": {"reviewer": {"permission": "deny"}}})
+    )
+    module = REPO_ROOT / "plugin" / "opencode" / "dist" / "server.mjs"
+    bridge = REPO_ROOT / "plugin" / "scripts" / "opencode-claude-compat.js"
+    # OpenCode 2 calls setup(), which registers whatever server() returns.
+    script = f"""
+      const bridge = require({json.dumps(str(bridge))});
+      const directory = {json.dumps(from_launcher)}
+        ? bridge.prepareWorkDir()
+        : {json.dumps(str(tmp_path))};
+      import({json.dumps(str(module))}).then(async (mod) => {{
+        const registered = [];
+        const hook = async (name) => {{ registered.push(name); }};
+        await mod.default.setup({{
+          location: {{ directory }},
+          session: {{ hook }},
+          tool: {{ hook }},
+        }});
+        if (directory !== {json.dumps(str(tmp_path))}) {{
+          require("fs").rmSync(directory, {{ recursive: true }});
+        }}
+        process.stdout.write(JSON.stringify(registered));
+      }});
+    """
+
+    result = _run_node_script(script)
+
+    assert result is not None and result.returncode == 0, result and result.stderr
+    assert ("prompt" in json.loads(result.stdout)) is not from_launcher
+
+
+@pytest.mark.parametrize(
+    "config",
+    [None, "", "not json", "null", "[]", "{}", '{"agent": null}', '{"agent": {}}'],
+)
+def test_opencode_server_keeps_capturing_without_a_readable_extractor_agent(
+    tmp_path: Path, config: str | None
+) -> None:
+    """A user's own project must never lose capture over its OpenCode config."""
+    if shutil_which_node() is None:
+        pytest.skip("node is not installed")
+    if config is not None:
+        (tmp_path / ".opencode").mkdir()
+        (tmp_path / ".opencode" / "opencode.json").write_text(config)
+    module = REPO_ROOT / "plugin" / "opencode" / "dist" / "server.mjs"
+    script = f"""
+      import({json.dumps(str(module))}).then(async (mod) => {{
+        const hooks = await mod.default.server({{ directory: {json.dumps(str(tmp_path))} }});
+        process.stdout.write(JSON.stringify(Object.keys(hooks)));
+      }});
+    """
+
+    result = _run_node_script(script)
+
+    assert result is not None and result.returncode == 0, result and result.stderr
+    assert "chat.message" in json.loads(result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("agent", "captured"), [("claude-smart-extractor", False), ("build", True)]
+)
+def test_opencode_server_ignores_extractor_sessions_seen_from_another_project(
+    tmp_path: Path, agent: str, captured: bool
+) -> None:
+    """OpenCode 2 broadcasts session events to every project's plugin instance."""
+    if shutil_which_node() is None:
+        pytest.skip("node is not installed")
+    log_path = tmp_path / "calls.jsonl"
+    log_path.touch()
+    _write_fake_bash_recorder(tmp_path)
+    module = REPO_ROOT / "plugin" / "opencode" / "dist" / "server.mjs"
+    created = {"sessionID": "s1", "agent": agent}
+    script = f"""
+      process.env.PATH = {json.dumps(str(tmp_path))} + ":" + process.env.PATH;
+      process.env.CALL_LOG = {json.dumps(str(log_path))};
+      process.env.HOME = {json.dumps(str(tmp_path))};
+      import({json.dumps(str(module))}).then(async (mod) => {{
+        const plugin = await mod.default.server({{ directory: "/repo" }});
+        await plugin.event({{ event: {{ type: "session.created", properties: {json.dumps(created)} }} }});
+        await plugin["experimental.text.complete"]({{ sessionID: "s1" }}, {{ text: "reply" }});
+        await plugin.dispose();
+      }});
+    """
+
+    result = _run_node_script(script)
+
+    assert result is not None and result.returncode == 0, result and result.stderr
+    hooks = [
+        json.loads(line)["args"][-1] for line in log_path.read_text().splitlines()
+    ]
+    assert ("stop" in hooks) is captured
+    assert ("session-start" in hooks) is captured
+
+
+def test_opencode_plugin_and_sdk_launcher_agree_on_the_extractor_agent() -> None:
+    launcher = (
+        REPO_ROOT
+        / "plugin/vendor/reflexio/reflexio/server/llm/providers/_opencode_cli.py"
+    )
+    if not launcher.exists():
+        pytest.skip("the vendored SDK bundle has not been generated")
+    plugin = (REPO_ROOT / "plugin" / "opencode" / "server.mts").read_text()
+
+    agent = re.search(r'^_AGENT = "([^"]+)"', launcher.read_text(), re.M)
+
+    assert agent is not None
+    assert f'const EXTRACTOR_AGENT = "{agent.group(1)}"' in plugin

@@ -248,7 +248,29 @@ function cacheContext(cache: Map<string, string[]>, sessionID: string, result: H
   cache.set(sessionID, pending)
 }
 
+// The agent both extractor launchers define and run.
+const EXTRACTOR_AGENT = "claude-smart-extractor"
+
+// `opencode run` joins the shared OpenCode 2 background service, so plugins run
+// there and never see the extractor's CLAUDE_SMART_INTERNAL. Its working
+// directory is what does reach them: both extractor launchers
+// (scripts/opencode-claude-compat.js and the SDK's OpenCode provider) define
+// this agent in the private directory they create for each call.
+function isExtractorDirectory(directory: string): boolean {
+  try {
+    const config = JSON.parse(readFileSync(join(directory, ".opencode", "opencode.json"), "utf8"))
+    return Boolean(config?.agent?.[EXTRACTOR_AGENT])
+  } catch {
+    return false
+  }
+}
+
 async function server(input: PluginInput) {
+  // Capturing these sessions would feed learning its own prompts, without end.
+  if (isExtractorDirectory(input.directory)) {
+    console.warn(`[claude-smart] capture is off for extraction directory ${input.directory}`)
+    return {}
+  }
   const pendingContext = new Map<string, string[]>()
   const activeSessions = new Set<string>()
   const completedAssistantText = new Map<string, string>()
@@ -284,6 +306,9 @@ async function server(input: PluginInput) {
       if (serves(sessionIDFrom(eventProperties(event)))) assistant.update(event)
       if (type === "session.created") {
         if (!isLive()) return
+        // OpenCode 2 sends this to every project's instance, not only the
+        // extractor directory's. An unadmitted session is never flushed.
+        if (eventProperties(event).agent === EXTRACTOR_AGENT) return
         const payload = eventPayload(event, cwd)
         const sessionID = String(payload.session_id || "")
         if (!sessionID) return
